@@ -619,6 +619,16 @@ function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[]}:{v
       e.preventDefault()
       stepBy(-Math.sign(e.deltaY)*Math.min(.35,Math.abs(e.deltaY)*.0025))
     }
+    // Keyboard: W A S D / arrow keys step around in the eye-level view (no on-screen controls).
+    const key=(e:KeyboardEvent)=>{
+      if(view!=='inside'||e.ctrlKey||e.metaKey||e.altKey||(e.target as HTMLElement)?.closest?.('input,textarea,select'))return
+      const k=e.key.toLowerCase(), f=orbit.target.clone().sub(camera.position); f.y=0
+      if(f.lengthSq()<1e-8)return
+      f.normalize(); const r=new THREE.Vector3(-f.z,0,f.x), step=.15, mv=new THREE.Vector3()
+      if(k==='w'||k==='arrowup')mv.addScaledVector(f,step); else if(k==='s'||k==='arrowdown')mv.addScaledVector(f,-step)
+      else if(k==='a'||k==='arrowleft')mv.addScaledVector(r,-step); else if(k==='d'||k==='arrowright')mv.addScaledVector(r,step); else return
+      e.preventDefault(); camera.position.add(mv); orbit.target.add(mv); clamp(); orbit.update()
+    }
     // Two-finger pinch walks forward/back in the eye-level view (touch has no wheel).
     const fingers=new Map<number,{x:number;y:number}>(); let gap=0
     const spread=()=>{const [a,b]=[...fingers.values()];return Math.hypot(a.x-b.x,a.y-b.y)}
@@ -638,8 +648,8 @@ function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[]}:{v
       orbit.target.copy(camera.position).addScaledVector(fwd,LOOK); camera.lookAt(orbit.target); orbit.update()
     }
     const el=gl.domElement
-    el.addEventListener('wheel',wheel,{passive:false}); el.addEventListener('pointerdown',down); el.addEventListener('pointermove',moveP); el.addEventListener('pointerup',up); el.addEventListener('pointercancel',up); window.addEventListener('roomform:look',look)
-    return()=>{orbit.removeEventListener('change',clamp);el.removeEventListener('wheel',wheel);el.removeEventListener('pointerdown',down);el.removeEventListener('pointermove',moveP);el.removeEventListener('pointerup',up);el.removeEventListener('pointercancel',up);window.removeEventListener('roomform:look',look)}
+    el.addEventListener('wheel',wheel,{passive:false}); window.addEventListener('keydown',key); el.addEventListener('pointerdown',down); el.addEventListener('pointermove',moveP); el.addEventListener('pointerup',up); el.addEventListener('pointercancel',up); window.addEventListener('roomform:look',look)
+    return()=>{orbit.removeEventListener('change',clamp);el.removeEventListener('wheel',wheel);window.removeEventListener('keydown',key);el.removeEventListener('pointerdown',down);el.removeEventListener('pointermove',moveP);el.removeEventListener('pointerup',up);el.removeEventListener('pointercancel',up);window.removeEventListener('roomform:look',look)}
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[camera,controls,gl,view,w,d,h])
   return null
