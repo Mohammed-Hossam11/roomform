@@ -52,3 +52,14 @@ test('overlapping furniture is rejected and nothing is created by the resolver',
   const r = resolvePlacement(p, all, dup, { x: bed.x, y: bed.y, h: 0, surface: 'floor' }, 0, false)
   assert.equal(r.valid, false); assert.match(r.reason, /Overlap/i); assert.equal(all.length, before)
 })
+
+test('wall decorations are rejected behind furniture, accepted on a clear wall', () => {
+  const p = normalizeProject(JSON.parse(JSON.stringify(room()))), all = lay(p).furniture
+  const mirror = newFurniture('mirror-rect', 0, 0, 'mirror-wall-rect')
+  // the actual bedroom's top wall is covered by the wardrobe: never hang a mirror there
+  const blocked = resolvePlacement(p, all, mirror, { x: 215, y: 4, h: 140, surface: 'wall' }, 0, false)
+  assert.equal(blocked.valid, false); assert.match(blocked.reason, /in front of|Overlaps/)
+  // same wall with the furniture removed is fine and keeps the wall + height
+  const clear = resolvePlacement(p, [], mirror, { x: 215, y: 4, h: 140, surface: 'wall' }, 0, false)
+  assert.ok(clear.valid, clear.reason); assert.equal(clear.item.wall, 'top'); assert.ok(Math.abs((clear.item.elevation ?? 0) + mirror.height / 2 - 140) < 1)
+})

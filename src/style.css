@@ -550,3 +550,10 @@ button.catalog-group small{margin-left:auto}
 .place-bar button:disabled{opacity:.45}
 @media (pointer:coarse){.catalog-fav{width:40px;height:40px}.place-bar button{min-height:42px}.catalog-item{min-height:56px}}
 @media (max-width:820px){.place-bar{top:auto;bottom:calc(12px + env(safe-area-inset-bottom,0px));left:8px;right:8px;transform:none;max-width:none;flex-wrap:wrap;justify-content:space-between}.place-msg{flex:1 1 100%}.place-bar button{flex:1 1 0}}
+
+/* Room dimensions: full 520 / 320 / 280 stay visible in the narrow inspector (unit lives in the cm/m toggle) */
+.room-dims-head strong{white-space:nowrap}
+.room-dims-grid{gap:8px 6px}
+.room-dims-grid .number-field>div{padding-right:0}
+.room-dims-grid .number-field small{display:none}
+.room-dims-grid .number-field input{padding:0 8px;text-align:center;font-variant-numeric:tabular-nums;text-overflow:clip}

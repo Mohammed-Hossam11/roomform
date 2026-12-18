@@ -52,6 +52,12 @@ export function resolvePlacement(project: Project, furniture: Furniture[], proto
     const clash = furniture.find(o => o.id !== placed.id && o.mount === 'wall' && o.wall === placed.wall && Math.abs((o.along ?? 0) - (placed.along ?? 0)) < (o.width + placed.width) / 2 - 1
       && (o.elevation ?? 0) < e1 && e0 < (o.elevation ?? 0) + o.height && !FIXED_ELEVATION.includes(o.kind) && !FIXED_ELEVATION.includes(placed.kind))
     if (clash) return bad(placed, `Overlaps ${clash.name} on this wall`, e0, cls)
+    // Never hang something behind or inside a wardrobe, shelf or other furniture standing at this wall.
+    if (proto.kind !== 'art-curtain' && proto.kind !== 'art-blind') {
+      const blocker = furniture.find(o => o.id !== placed.id && o.mount !== 'wall' && !isArtKind(o.kind) && !isCeilingKind(o.kind) && o.kind !== 'rug' && !o.supportId
+        && (o.lift ?? 0) < e1 && e0 < (o.lift ?? 0) + o.height && overlaps(placed, o, 2))
+      if (blocker) return bad(placed, `${blocker.name.replace(/ · .*/, '')} is in front of this wall spot`, e0, cls)
+    }
     return { item: placed, valid: true, reason: '', base: e0, cls }
   }
 
