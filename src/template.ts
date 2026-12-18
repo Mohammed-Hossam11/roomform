@@ -14,6 +14,8 @@ import { fixtureDefaults, type PartRole } from './fixtures'
 import { defaultAppearance, defaultOutdoor, defaultWalls, newDoor, newFurniture, uid, type Furniture, type Layout, type Project, type WallName } from './model'
 
 export const ACTUAL_BEDROOM_ID = 'actual-bedroom-original'
+export const RENOVATION_ID = 'actual-bedroom-renovation'
+export const RENOVATION_NAME = 'My Actual Bedroom — Renovation'
 export const ACTUAL_BEDROOM_NAME = 'My Actual Bedroom — Original'
 export const ACTUAL_DESIGN_NAME = 'Original Room — Photo Recreation'
 
@@ -89,6 +91,15 @@ export function buildActualBedroom(): Project {
     const g = group()
     for (let i = 0; i < 4; i++) part(g, { section: 'Plastic Drawers', name: `Drawer ${i + 1}`, role: 'drawer', x: 366, y: yWall - 20, w: 52, d: 36, h: 17, lift: i * 18, color: '#e9e1c9' })
   }
+  {
+    // The shelving is one continuous unit over both beds and the desk: a bridge of cupboards joins the two towers.
+    const g = group(), x0 = 125, x1 = 335, w = x1 - x0, cx = (x0 + x1) / 2, S = 'Desk Overhead Unit'
+    part(g, { section: S, name: 'Cabinet', role: 'carcass', x: cx, y: yWall - 24, w, d: 46, h: 68, lift: 170 })
+    part(g, { section: S, name: 'Centre Door', role: 'door', x: cx, y: yWall - 47.5, w: 70, d: 2.5, h: 66.5, lift: 170.5, color: NAVY, side: 'r' })
+    part(g, { section: S, name: 'Cubby Items Left', role: 'clutter', x: cx - 70, y: yWall - 24, w: 60, d: 30, h: 22, lift: 172 })
+    part(g, { section: S, name: 'Cubby Items Right', role: 'clutter', x: cx + 70, y: yWall - 24, w: 60, d: 30, h: 22, lift: 172 })
+    part(g, { section: S, name: 'Top Items', role: 'clutter', x: cx, y: yWall - 24, w: 140, d: 30, h: 14, lift: 238 })
+  }
   const bed = (name: string, x: number, bedding: NonNullable<Furniture['bedding']>) => {
     items.push({ ...newFurniture('bed', x, yWall - 90), name, width: 100, depth: 180, height: 50, rotation: 180, color: '#a9743a', material: 'walnut', bedding })
   }
@@ -110,9 +121,9 @@ export function buildActualBedroom(): Project {
     const placed = mountOnWall(f, project, wall, along)
     items.push(placed ?? f)
   }
-  art('art-pitch', 'right', 190, { name: 'Football Pitch Wall Graphic', width: 78, height: 190, elevation: 62, color: '#2f7d3c' })
-  art('art-jersey', 'right', 92, { name: 'Jersey · MOHAMED 9', caption: 'MOHAMED|9', width: 70, height: 80, elevation: 125 })
-  art('art-jersey', 'right', 288, { name: 'Jersey · FARES 10', caption: 'FARES|10', width: 70, height: 80, elevation: 125 })
+  art('art-pitch', 'right', 160, { name: 'Football Pitch Wall Graphic', width: 78, height: 190, elevation: 62, color: '#2f7d3c' })
+  art('art-jersey', 'right', 60, { name: 'Jersey · MOHAMED 9', caption: 'MOHAMED|9', width: 70, height: 80, elevation: 125 })
+  art('art-jersey', 'right', 260, { name: 'Jersey · FARES 10', caption: 'FARES|10', width: 70, height: 80, elevation: 125 })
   art('art-dartboard', 'bottom', 148, { name: 'Dartboard', width: 48, height: 48, elevation: 150 })
 
   // ---------------------------------------------------------------- ceiling fixtures

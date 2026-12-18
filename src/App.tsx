@@ -11,7 +11,9 @@ import { OnboardingTour, SPLASH_THIS_LOAD, WelcomeInvite, WelcomeSplash, readOnb
 import { activeLayout, activeRoom, catalog, CATEGORIES, frameColors, isMirrorKind, lugoColors, lugoFabrics, mirrorDepth, mirrorSpecs, woodFinishes, type LugoFabric, type MirrorMount, createRoom, defaultAppearance, floorPresets, freshCopy, gamingPresets, isOutdoorKind, loadStudio, newFurniture, normalizeProject, normalizeStudio, palette, ROOM_LIMITS, rugColors, saveStudio, uid, wallPresets, type FloorMaterial, type Furniture, type FurnitureKind, type Material, type Project, type RoomType, type Studio, type WallName, type WallType } from './model'
 import { canSupport, clampInside, doorBlocked, isLShape, lArm, findSupport, followSupport, isEligibleSupport, mountNearest, mountOnWall, nextWall, wallFrame, fitOpenings, inside, isSolid, openingIssues, overlaps, placeNear, resizeRoom, warnings } from './geometry'
 import { generateIdeas } from './generator'
-import { ACTUAL_BEDROOM_ID, buildActualBedroom } from './template'
+import { CeilingPanel, FinishPanel, FixturePanel, PartsPanel } from './Panels'
+import { isArtKind, isCeilingKind, isFanKind, isLightKind } from './fixtures'
+import { ACTUAL_BEDROOM_ID, RENOVATION_ID, RENOVATION_NAME, buildActualBedroom } from './template'
 import { export2D, export3D, exportRoomJson, exportStudioJson } from './export'
 import { defaultExportPrefs, ExportDialog, type ExportPrefs } from './ExportDialog'
 import type { MeasureMode } from './measure'
@@ -203,6 +205,7 @@ export default function App() {
   useEffect(()=>{setEditMode('move')},[selectedId,project.id])
   const [view,setView]=useState<'2d'|'3d'>('2d'), [camera,setCamera]=useState<CameraView>('overview'),[viewReset,setViewReset]=useState(0),[openDoors,setOpenDoors]=useState<Record<string,boolean>>({})
   const [grid,setGrid]=useState(true),[snap,setSnap]=useState(true)
+  const isCoarse=typeof window!=='undefined'&&window.matchMedia('(pointer: coarse)').matches
   // UI preferences live under their own key so they can never affect saved rooms/designs.
   const [prefs,setPrefs]=useState<{measureMode:MeasureMode;export:ExportPrefs}>(()=>{
     try{const p=JSON.parse(localStorage.getItem('roomform-prefs')??'null');if(p&&['off','selected','all'].includes(p.measureMode))return {measureMode:p.measureMode,export:{...defaultExportPrefs,...p.export,include:{...defaultExportPrefs.include,...p.export?.include}}}}catch{/* defaults */}
@@ -223,7 +226,7 @@ export default function App() {
   const [roomDraft,setRoomDraft]=useState({width:String(boot.studio.rooms[0].room.width),depth:String(boot.studio.rooms[0].room.depth),ceiling:String(boot.studio.rooms[0].room.ceiling)})
   const [roomError,setRoomError]=useState('')
   const [roomConfirm,setRoomConfirm]=useState<{project:Project;overlapping:string[];moved:number}|null>(null)
-  const [wallTarget,setWallTarget]=useState<'all'|WallName>('all')
+  const [wallTarget,setWallTarget]=useState<'all'|WallName>('all'),[pickedWall,setPickedWall]=useState<WallName|null>(null)
   const importRef=useRef<HTMLInputElement>(null), past=useRef<Project[]>([]),future=useRef<Project[]>([])
   const layout=activeLayout(project), furniture=layout?.furniture??[], selected=furniture.find(f=>f.id===selectedId)
   const {width:RW,depth:RD,ceiling:RC}=project.room
@@ -345,6 +348,21 @@ export default function App() {
       const item=placed
       update(d=>{activeLayout(d).furniture.push(item)});setSelectedId(item.id);return null
     }
+    if(isArtKind(kind)){
+      const proto={...newFurniture(kind,x??RW/2,y??RD/2),mount:'wall' as const}
+      const placed=(x!==undefined&&y!==undefined?mountNearest(proto,project,{x,y}):null)??mountOnWall(proto,project)
+      if(!placed)return `${label} needs a solid wall to hang on.`
+      update(d=>{activeLayout(d).furniture.push(placed)});setSelectedId(placed.id);return null
+    }
+    if(isCeilingKind(kind)){
+      // Fans and lights hang from the ceiling: they never collide with furniture, so start them mid-room.
+      const proto=newFurniture(kind,x??RW/2,y??RD/2)
+      if(proto.height>RC-20)return `${label} (${Math.round(proto.height)} cm) is too tall for a ${RC} cm ceiling.`
+      const placed=clampInside(proto,project);if(!placed)return noFit
+      update(d=>{activeLayout(d).furniture.push(placed)});setSelectedId(placed.id)
+      if(warnings(placed,[...furniture,placed],project).length)setNotice('Fixture added. Review the clearance warning.')
+      return null
+    }
     const outside=isOutdoorKind(kind)&&project.outdoor.visible&&project.outdoor.ground!=='none'
     let item=withOptions(newFurniture(kind,x??RW/2,y??(outside?RD+Math.min(120,project.outdoor.extend.bottom/2):RD/2)),opts)
     if(isMirrorKind(kind)&&!opts)item={...item,depth:mirrorDepth(item.mount??'free',item.height)}
@@ -374,7 +392,7 @@ export default function App() {
     if(!addDraft)return null
     const err=add(addDraft.kind,addDraft.x,addDraft.y,o)
     if(err)return err
-    setAddDraft(null);if(isMobile)setPanel(null);setView('2d')
+    setAddDraft(null);if(isMobile)setPanel(null)
     return null
   }
   const duplicate=()=>{
@@ -399,7 +417,8 @@ export default function App() {
     update(d=>activeLayout(d).furniture.push(item));setSelectedId(item.id)
     if(!res.free)setNotice('No free spot was found — the copy overlaps another item.')
   }
-  const remove=()=>{if(!selected)return;const ids=new Set(members.map(m=>m.id));update(d=>{activeLayout(d).furniture=activeLayout(d).furniture.filter(f=>!ids.has(f.id)).map(f=>ids.has(f.supportId??'')?{...f,supportId:undefined}:f)});setSelectedId(null)}
+  const removeIds=(list:string[])=>{const ids=new Set(list);update(d=>{activeLayout(d).furniture=activeLayout(d).furniture.filter(f=>!ids.has(f.id)).map(f=>ids.has(f.supportId??'')?{...f,supportId:undefined}:f)});setSelectedId(null)}
+  const remove=async()=>{if(!selected)return;if(members.length>1&&!await dialogs.confirm({title:'Delete the whole group?',message:`“${selected.name}” is grouped with ${members.length-1} other part${members.length===2?'':'s'}. Deleting removes all ${members.length} parts. To delete a single part, ungroup first (Edit Parts) or use “Delete this part only”. You can undo this.`,confirmLabel:`Delete ${members.length} parts`,danger:true}))return;const ids=new Set(members.map(m=>m.id));update(d=>{activeLayout(d).furniture=activeLayout(d).furniture.filter(f=>!ids.has(f.id)).map(f=>ids.has(f.supportId??'')?{...f,supportId:undefined}:f)});setSelectedId(null)}
   const undo=()=>{const prev=past.current.pop();if(!prev)return;future.current.push(copy(project));setProject(prev);setSelectedId(null)}
   const redo=()=>{const next=future.current.pop();if(!next)return;past.current.push(copy(project));setProject(next);setSelectedId(null)}
   const switchLayout=(id:string)=>{update(d=>{d.activeLayoutId=id});setSelectedId(null)}
@@ -424,6 +443,16 @@ export default function App() {
     const room=buildActualBedroom()
     setStudio(s=>({...s,rooms:isNew?[room]:[...s.rooms,room],activeRoomId:room.id,updatedAt:Date.now()}))
     setIsNew(false);setHome(false);setRoomsOpen(false);setView('2d');setNotice('Added “My Actual Bedroom — Original”. Your other rooms and designs are unchanged.','success')
+  }
+  /** The original stays untouched as a reference; this adds (once) an independent, editable copy. */
+  const makeRenovation=()=>{
+    const existing=studio.rooms.find(r=>r.templateId===RENOVATION_ID)
+    if(existing){openRoom(existing.id);setNotice('Opened your renovation copy.');return}
+    const original=studio.rooms.find(r=>r.templateId===ACTUAL_BEDROOM_ID);if(!original)return
+    const copy=freshCopy(original,RENOVATION_NAME);copy.templateId=RENOVATION_ID
+    copy.notes='Editable renovation copy of “My Actual Bedroom — Original”. The original stays unchanged as your reference.'
+    setStudio(s=>{const i=s.rooms.findIndex(x=>x.id===original.id);const rooms=[...s.rooms];rooms.splice(i+1,0,copy);return {...s,rooms,activeRoomId:copy.id,updatedAt:Date.now()}})
+    setHome(false);setView('2d');setNotice('Created “My Actual Bedroom — Renovation”. The original is untouched.','success')
   }
   const renameRoom=async(id:string)=>{const r=studio.rooms.find(x=>x.id===id);if(!r)return;const name=await dialogs.prompt({title:'Rename Room',message:'Give your room a new name.',label:'Room name',initial:r.name});if(name&&name!==r.name){setStudio(s=>({...s,rooms:s.rooms.map(x=>x.id===id?{...x,name,updatedAt:Date.now()}:x)}));setNotice('Room renamed.','success')}}
   const duplicateRoom=async(id:string)=>{const r=studio.rooms.find(x=>x.id===id);if(!r)return;const name=await dialogs.prompt({title:'Duplicate Room',message:`Copies ${r.name} with all ${r.layouts.length} design${r.layouts.length===1?'':'s'}. The original stays unchanged.`,label:'Name of the copy',initial:`${r.name} copy`,confirmLabel:'Duplicate Room'});if(!name)return;const c=freshCopy(r,name);setStudio(s=>{const i=s.rooms.findIndex(x=>x.id===id);const rooms=[...s.rooms];rooms.splice(i+1,0,c);return {...s,rooms}});setNotice(`Duplicated “${r.name}” with all ${r.layouts.length} designs.`)}
@@ -584,12 +613,12 @@ export default function App() {
   const wallColor=(wall:'all'|WallName,color:string)=>update(d=>{const walls=activeLayout(d).appearance.walls;if(wall==='all'){for(const key of ['all','top','right','bottom','left'] as const)walls[key]=color}else walls[wall]=color})
   const floorChange=(material:FloorMaterial)=>update(d=>{const floor=activeLayout(d).appearance.floor;if(floor.material===material)return;floor.baseColor=material==='plain'&&floor.material==='plain'?floor.baseColor:floorPresets[material].color;floor.material=material})
   const rugPreset=(width:number,depth:number)=>{if(!selected||selected.kind!=='rug')return;updateFurniture({...selected,width,depth,rugShape:'rectangle'})}
-  useEffect(()=>{const handler=(e:KeyboardEvent)=>{if(anyDialogOpen()||addDraft||exportOpen||sizeOpen||roomConfirm||roomsOpen||newRoomOpen||wallChange)return;const target=e.target as HTMLElement;if(target.closest('input,textarea,select'))return;if(e.key==='Delete'&&selected){e.preventDefault();remove()}else if(e.key==='Escape'&&selected){setSelectedId(null)}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();if(e.shiftKey)redo();else undo()}};window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler)})
+  useEffect(()=>{const handler=(e:KeyboardEvent)=>{if(anyDialogOpen()||addDraft||exportOpen||sizeOpen||roomConfirm||roomsOpen||newRoomOpen||wallChange)return;const target=e.target as HTMLElement;if(target.closest('input,textarea,select'))return;if(e.key==='Delete'&&selected){e.preventDefault();remove()}else if(e.key==='Escape'&&(selected||pickedWall)){setSelectedId(null);setPickedWall(null)}else if(e.key.toLowerCase()==='r'&&selected&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();rotate90()}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();if(e.shiftKey)redo();else undo()}};window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler)})
   const roomDirty=roomDraft.width!==String(fromCm(RW,unit))||roomDraft.depth!==String(fromCm(RD,unit))||roomDraft.ceiling!==String(fromCm(RC,unit))
   const floor=layout.appearance.floor, floorKind=floorPresets[floor.material].kind
   const currentWallColor=layout.appearance.walls[wallTarget]
   if(home)return <>
-    <Home rooms={isNew?[]:studio.rooms} activeId={studio.activeRoomId} onContinue={()=>setHome(false)} onCreate={()=>setNewRoomOpen(true)} onActual={addActualBedroom} onOpen={openRoom} onRename={renameRoom} onDuplicate={duplicateRoom} onDelete={deleteRoom} onTour={replayTour}/>
+    <Home rooms={isNew?[]:studio.rooms} activeId={studio.activeRoomId} onContinue={()=>setHome(false)} onCreate={()=>setNewRoomOpen(true)} onActual={addActualBedroom} onRenovation={makeRenovation} onOpen={openRoom} onRename={renameRoom} onDuplicate={duplicateRoom} onDelete={deleteRoom} onTour={replayTour}/>
     {newRoomOpen&&<NewRoomModal onCreate={createNewRoom} onClose={()=>setNewRoomOpen(false)} onTemplate={addActualBedroom} templateExists={!isNew&&studio.rooms.some(r=>r.templateId===ACTUAL_BEDROOM_ID)}/>}
     {dialogs.element}
     {toast&&<Toast message={toast.message} tone={toast.tone} onClose={()=>setToast(null)}/>}
@@ -643,8 +672,8 @@ export default function App() {
         </div>
       </aside>
       <main className="main-area"><div className={`canvas-header ${isMobile&&view==='3d'?'with-camera':''}`}><div><span className="eyebrow">{project.name.toUpperCase()} · CURRENT DESIGN</span><h1>{layout.name}</h1><p>{RW} × {RD} cm <span>·</span> ceiling {RC} cm <span>·</span> {furniture.length} furniture items</p></div><div className="canvas-header-actions"><button onClick={renameDesign}>Rename design</button>{view==='3d'&&<div className="camera-switch">{([['overview','3D Overview'],['inside','Inside Room'],['top','Top View'],...(project.outdoor.visible&&project.outdoor.ground!=='none'||Object.values(project.walls).some(w=>w.type!=='solid')?[['exterior','Exterior View'] as const]:[])] as const).map(([v,label])=><button key={v} className={camera===v?'active':''} onClick={()=>{setCamera(v);setViewReset(n=>n+1)}}>{isMobile?{overview:'Overview',inside:'Inside',top:'Top',exterior:'Outside'}[v]:label}</button>)}</div>}</div></div>
-        <div className="canvas-card">{view==='2d'?<FloorPlan project={project} furniture={furniture} selectedId={selectedId} showGrid={grid} measureMode={measureMode} snap={snap} mobile={isMobile} editMode={editMode} onSelect={setSelectedId} onMove={item=>updateFurniture(item,false)} onMoveMany={items=>updateMany(items,false)} onCommit={checkpoint} onAdd={(kind,x,y)=>setAddDraft({kind,x,y})} onRotate={rotate90} onDuplicate={duplicate} onDelete={remove} onEditSize={()=>setSizeOpen(true)} groupState={groupable?(grouped?'grouped':'ungrouped'):null} onToggleGroup={toggleGroup} openDoors={openDoors}/>:<AppErrorBoundary onRecover={()=>setView('2d')}><Suspense fallback={<div className="view-loading">Loading 3D view…</div>}><Room3D project={project} furniture={furniture} mode={camera} resetKey={viewReset} onReset={()=>setViewReset(n=>n+1)} openDoors={openDoors} onToggleDoor={id=>setOpenDoors(o=>({...o,[id]:!o[id]}))} onToggleAll={()=>setOpenDoors(o=>{const any=project.doors.some(d=>o[d.id]);return Object.fromEntries(project.doors.map(d=>[d.id,!any]))})}/></Suspense></AppErrorBoundary>}</div>
-        {isMobile&&view==='2d'&&selected&&<div className="mobile-object-bar" role="toolbar" aria-label={`${selected.name} tools`}>
+        <div className="canvas-card">{view==='2d'?<FloorPlan project={project} furniture={furniture} selectedId={selectedId} showGrid={grid} measureMode={measureMode} snap={snap} mobile={isMobile} editMode={editMode} onSelect={setSelectedId} onMove={item=>updateFurniture(item,false)} onMoveMany={items=>updateMany(items,false)} onCommit={checkpoint} onAdd={(kind,x,y)=>setAddDraft({kind,x,y})} onRotate={rotate90} onDuplicate={duplicate} onDelete={remove} onEditSize={()=>setSizeOpen(true)} groupState={groupable?(grouped?'grouped':'ungrouped'):null} onToggleGroup={toggleGroup} openDoors={openDoors}/>:<AppErrorBoundary onRecover={()=>setView('2d')}><Suspense fallback={<div className="view-loading">Loading 3D view…</div>}><Room3D edit={{enabled:true,selectedId,mode:editMode,snap,coarse:isCoarse,pickedWall,onSelect:id=>{setSelectedId(id);if(id)setPickedWall(null)},onMove:item=>updateFurniture(item,false),onMoveMany:items=>updateMany(items,false),onCommit:checkpoint,onPickWall:w=>{setPickedWall(w);if(w)setWallTarget(w)}}} project={project} furniture={furniture} mode={camera} resetKey={viewReset} onReset={()=>setViewReset(n=>n+1)} openDoors={openDoors} onToggleDoor={id=>setOpenDoors(o=>({...o,[id]:!o[id]}))} onToggleAll={()=>setOpenDoors(o=>{const any=project.doors.some(d=>o[d.id]);return Object.fromEntries(project.doors.map(d=>[d.id,!any]))})}/></Suspense></AppErrorBoundary>}</div>
+        {(view==='3d'||isMobile)&&selected&&<div className={`mobile-object-bar ${view==='3d'?'bar-3d':''}`} role="toolbar" aria-label={`${selected.name} tools`}>
           <button className={editMode==='move'?'active':''} aria-pressed={editMode==='move'} onClick={()=>setEditMode('move')}><Move size={18}/><span>Move</span></button>
           <button className={editMode==='resize'?'active':''} aria-pressed={editMode==='resize'} disabled={selected.mount==='wall'||grouped} onClick={()=>setEditMode('resize')}><Maximize2 size={18}/><span>Resize</span></button>
           <button onClick={()=>setSizeOpen(true)}><Ruler size={18}/><span>Size</span></button>
@@ -652,8 +681,11 @@ export default function App() {
           <button onClick={duplicate}><Copy size={18}/><span>Copy</span></button>
           {groupable&&<button onClick={toggleGroup} aria-pressed={grouped}>{grouped?<Ungroup size={18}/>:<Group size={18}/>}<span>{grouped?'Ungroup':'Group'}</span></button>}
           <button className="danger" onClick={remove}><Trash2 size={18}/><span>Delete</span></button>
+          {isMobile&&<button onClick={()=>setPanel('inspector')}><Paintbrush size={18}/><span>Edit</span></button>}
+          <button onClick={()=>setSelectedId(null)} aria-label="Done, deselect"><Check size={18}/><span>Done</span></button>
         </div>}
-        <div className="canvas-footer">{view==='2d'?<><button className={grid?'enabled':''} onClick={()=>setGrid(v=>!v)}><Grid3X3 size={16}/> Grid</button><button className={snap?'enabled':''} onClick={()=>setSnap(v=>!v)}><Check size={16}/> Snap to grid & walls</button><div className="measure-switch" role="radiogroup" aria-label="Measurements"><span><Ruler size={15}/> Measurements</span>{(['off','selected','all'] as MeasureMode[]).map(m=><button key={m} role="radio" aria-checked={measureMode===m} className={measureMode===m?'active':''} onClick={()=>setPrefs(p=>({...p,measureMode:m}))}>{m==='off'?'Off':m==='selected'?'Selected':'All'}</button>)}</div></>:<span><View size={16}/> Drag to orbit · Scroll to zoom · Right drag to pan</span>}<span className="scale-note">All dimensions in centimeters</span></div>
+        {view==='3d'&&pickedWall&&!selected&&<div className="wall-pick-bar" role="status"><strong>{cap(pickedWall)} wall selected</strong><button onClick={()=>{setWallTarget(pickedWall);if(isMobile)setPanel('inspector');else document.querySelector('.appearance-section')?.scrollIntoView({behavior:'smooth',block:'start'})}}><Paintbrush size={15}/> Edit Wall Appearance</button><button onClick={()=>setPickedWall(null)} aria-label="Close"><X size={15}/></button></div>}
+        <div className="canvas-footer">{view==='2d'?<><button className={grid?'enabled':''} onClick={()=>setGrid(v=>!v)}><Grid3X3 size={16}/> Grid</button><button className={snap?'enabled':''} onClick={()=>setSnap(v=>!v)}><Check size={16}/> Snap to grid & walls</button><div className="measure-switch" role="radiogroup" aria-label="Measurements"><span><Ruler size={15}/> Measurements</span>{(['off','selected','all'] as MeasureMode[]).map(m=><button key={m} role="radio" aria-checked={measureMode===m} className={measureMode===m?'active':''} onClick={()=>setPrefs(p=>({...p,measureMode:m}))}>{m==='off'?'Off':m==='selected'?'Selected':'All'}</button>)}</div></>:<span><View size={16}/> {selected?'Drag the selected item to move it · Done to release the camera':'Tap an item to edit it · Drag empty space to orbit · Scroll to zoom'}</span>}<span className="scale-note">All dimensions in centimeters</span></div>
       </main>
       <aside className={`sidebar right-sidebar ${panel==='inspector'?'sheet-open':''}`} aria-label={selected?'Furniture properties':'Room settings'}>
         <div className="sheet-head"><span className="sheet-grip"/><strong>{selected?selected.name:'Room settings'}</strong><button onClick={()=>setPanel(null)} aria-label="Close"><X size={18}/></button></div>
@@ -735,12 +767,14 @@ export default function App() {
             <label className="color-field"><span>Custom color</span><input type="color" value={selected.color} onChange={e=>sofaLook({color:e.target.value})}/></label>
             <small className="field-note">Beige, Grey and Off-white match Ariika's listed colors; Mint, Blue and Navy are visualization-only. Separating and rearranging sections is a planning aid; check with the manufacturer whether the real sofa is modular.</small>
           </div>}
-          {selected.kind!=='haven'&&!isMirrorKind(selected.kind)&&!['lugo-chair','tv-unit','rattan-table','halo-table'].includes(selected.kind)&&<div className="field-group"><h3>{selected.kind==='rug'||selected.kind==='gaming'?'Color':'Finish'}</h3><div className="material-options">
+          {selected.kind!=='haven'&&!isCeilingKind(selected.kind)&&!isMirrorKind(selected.kind)&&!['lugo-chair','tv-unit','rattan-table','halo-table'].includes(selected.kind)&&<div className="field-group"><h3>{selected.kind==='rug'||selected.kind==='gaming'?'Color':'Finish'}</h3><div className="material-options">
             {selected.kind==='rug'?Object.entries(rugColors).map(([name,color])=><button key={name} className={selected.color===color?'active':''} onClick={()=>updateField('color',color)}><span style={{background:color}}/>{name}</button>)
             :selected.kind==='gaming'?Object.entries(gamingPresets).map(([name,c])=><button key={name} className={selected.color===c.color&&selected.accent===c.accent?'active':''} onClick={()=>update(d=>{const f=activeLayout(d).furniture.find(f=>f.id===selected.id);if(f){f.color=c.color;f.accent=c.accent}})}><span style={{background:`linear-gradient(135deg, ${c.color} 55%, ${c.accent} 55%)`}}/>{name}</button>)
             :(Object.keys(palette) as Material[]).map(key=><button key={key} className={selected.material===key&&selected.color===palette[key]?'active':''} title={key.replace('-',' ')} onClick={()=>{update(d=>{const f=activeLayout(d).furniture.find(f=>f.id===selected.id);if(f){f.material=key;f.color=palette[key]}})}}><span style={{background:palette[key]}}/>{key.replace('-',' ')}</button>)}
           </div><label className="color-field"><span>Custom color</span><input type="color" value={selected.color} onChange={e=>updateField('color',e.target.value)}/></label>{selected.kind==='gaming'&&<label className="color-field"><span>Accent color</span><input type="color" value={selected.accent??selected.color} onChange={e=>updateField('accent',e.target.value)}/></label>}</div>}
           {!!selectedWarnings.length&&<div className="warning-box"><CircleAlert size={18}/><div><strong>Placement warning</strong>{selectedWarnings.map(w=><p key={w}>{w}</p>)}<small>You can keep this layout if intentional.</small></div></div>}
+          {(isFanKind(selected.kind)||isLightKind(selected.kind))&&<FixturePanel item={selected} update={update}/>}
+          {members.some(f=>f.part)&&<PartsPanel members={furniture.filter(f=>f.groupId===selected.groupId)} selectedId={selected.id} grouped={grouped} onSelect={setSelectedId} onToggleGroup={toggleGroup} onDeletePart={id=>removeIds([id])} onColor={(ids,patch)=>update(d=>{for(const f of activeLayout(d).furniture)if(ids.includes(f.id))Object.assign(f,patch)})}/>}
           <div className="object-actions"><button onClick={duplicate}><Copy size={16}/> Duplicate</button><button className="danger" onClick={remove}><Trash2 size={16}/> Delete</button></div>
         </div>:<div className="settings-content room-settings">
           <div className="room-dims">
@@ -759,6 +793,8 @@ export default function App() {
             <div className="wall-presets">{Object.entries(wallPresets).map(([name,color])=><button key={name} title={name} className={currentWallColor.toLowerCase()===color?'active':''} onClick={()=>wallColor(wallTarget,color)}><span style={{background:color}}/>{name}</button>)}</div>
             <label className="color-field"><span>Custom {wallTarget==='all'?'wall':`${wallTarget} wall`} color</span><input aria-label="Custom wall color" type="color" value={currentWallColor} onChange={e=>wallColor(wallTarget,e.target.value)}/></label>
           </div>
+          <FinishPanel layout={layout} target={wallTarget} update={update}/>
+          <CeilingPanel layout={layout} update={update} height={RC} onHeight={v=>{if(!Number.isFinite(v)||v<ROOM_LIMITS.ceilingMin||v>ROOM_LIMITS.ceilingMax)return;if(v!==RC)applyStructural(d=>{d.room.ceiling=v})}}/>
           <div className="field-group"><h3>Flooring</h3>
             <div className="floor-gallery">{(Object.keys(floorPresets) as FloorMaterial[]).map(key=>{const active=floor.material===key;const color=key==='plain'&&active?floor.baseColor:floorPresets[key].color;return <button key={key} className={`floor-card ${active?'active':''}`} onClick={()=>floorChange(key)} aria-pressed={active} title={floorPresets[key].name}>
               <span className="floor-swatch" style={{backgroundImage:`url(${floorDataUrl(key,color)})`}}>{active&&<i><Check size={11} strokeWidth={3}/></i>}</span><span className="floor-name">{floorPresets[key].name}</span></button>})}</div>
