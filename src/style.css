@@ -517,3 +517,6 @@ body.dialog-open{overflow:hidden}
 .wall-switch-float button.active{background:#365d50;color:#fff}
 @media (max-width:820px){.wall-switch-float button{padding:6px 8px;font-size:11px;min-height:36px}}
 .crumbs{overflow:hidden}.top-actions{flex:none}
+.fix-card{background:#fff6ea;border:1px solid #f0cfa8;border-radius:12px;padding:14px}
+.fix-card .primary-button{width:100%;justify-content:center;min-height:44px}
+.home-fix{background:#fff6ea;border-color:#e3b98a;color:#7a4a1c}

@@ -13,7 +13,7 @@ import { canSupport, clampInside, doorBlocked, isLShape, lArm, findSupport, foll
 import { generateIdeas } from './generator'
 import { CeilingPanel, FinishPanel, FixturePanel, PartsPanel } from './Panels'
 import { isArtKind, isCeilingKind, isFanKind, isLightKind } from './fixtures'
-import { ACTUAL_BEDROOM_ID, RENOVATION_ID, RENOVATION_NAME, buildActualBedroom } from './template'
+import { ACTUAL_BEDROOM_ID, RENOVATION_ID, RENOVATION_NAME, buildActualBedroom, hasOldBedroomLayout, upgradeBedroomLayout } from './template'
 import { export2D, export3D, exportRoomJson, exportStudioJson } from './export'
 import { defaultExportPrefs, ExportDialog, type ExportPrefs } from './ExportDialog'
 import type { MeasureMode } from './measure'
@@ -454,6 +454,15 @@ export default function App() {
     setStudio(s=>({...s,rooms:isNew?[room]:[...s.rooms,room],activeRoomId:room.id,updatedAt:Date.now()}))
     setIsNew(false);setHome(false);setRoomsOpen(false);setView('2d');setNotice('Added “My Actual Bedroom — Original”. Your other rooms and designs are unchanged.','success')
   }
+  /** Upgrades a room saved before the Desk-Bed-Desk-Bed correction. Adds a backup copy of each affected design first. */
+  const applyCorrectedLayout=async(id:string)=>{
+    const r=studio.rooms.find(x=>x.id===id);if(!r||!hasOldBedroomLayout(r))return
+    const ok=await dialogs.confirm({title:'Apply Corrected Bedroom Layout?',message:'The bottom wall is rearranged to Desk 1 → Bed 1 → Desk 2 → Bed 2. A backup copy of each affected design is added first, and everything else in the room stays exactly as it is. You can undo this.',confirmLabel:'Apply Correction'});if(!ok)return
+    const res=upgradeBedroomLayout(studio.rooms.find(x=>x.id===id)!);if(!res)return
+    if(id===project.id)checkpoint()
+    setStudio(s=>({...s,rooms:s.rooms.map(x=>x.id===id?{...res.project,updatedAt:Date.now()}:x),activeRoomId:id,updatedAt:Date.now()}))
+    setSelectedId(null);setHome(false);setNotice(`Corrected layout applied to ${res.designs} design${res.designs===1?'':'s'}. Backup copies were added to the design list.`,'success')
+  }
   /** The original stays untouched as a reference; this adds (once) an independent, editable copy. */
   const makeRenovation=()=>{
     const existing=studio.rooms.find(r=>r.templateId===RENOVATION_ID)
@@ -628,7 +637,7 @@ export default function App() {
   const floor=layout.appearance.floor, floorKind=floorPresets[floor.material].kind
   const currentWallColor=layout.appearance.walls[wallTarget]
   if(home)return <>
-    <Home rooms={isNew?[]:studio.rooms} activeId={studio.activeRoomId} onContinue={()=>setHome(false)} onCreate={()=>setNewRoomOpen(true)} onActual={addActualBedroom} onRenovation={makeRenovation} onOpen={openRoom} onRename={renameRoom} onDuplicate={duplicateRoom} onDelete={deleteRoom} onTour={replayTour}/>
+    <Home rooms={isNew?[]:studio.rooms} activeId={studio.activeRoomId} onContinue={()=>setHome(false)} onCreate={()=>setNewRoomOpen(true)} onActual={addActualBedroom} onRenovation={makeRenovation} onCorrect={applyCorrectedLayout} onOpen={openRoom} onRename={renameRoom} onDuplicate={duplicateRoom} onDelete={deleteRoom} onTour={replayTour}/>
     {newRoomOpen&&<NewRoomModal onCreate={createNewRoom} onClose={()=>setNewRoomOpen(false)} onTemplate={addActualBedroom} templateExists={!isNew&&studio.rooms.some(r=>r.templateId===ACTUAL_BEDROOM_ID)}/>}
     {dialogs.element}
     {toast&&<Toast message={toast.message} tone={toast.tone} onClose={()=>setToast(null)}/>}
@@ -795,6 +804,7 @@ export default function App() {
             </form>
             {roomError&&<div className="inline-error"><CircleAlert size={15}/>{roomError}</div>}
           </div>
+          {hasOldBedroomLayout(project)&&<div className="field-group fix-card"><h3>Corrected layout available</h3><p className="field-note">This room still has the earlier arrangement (Bed → Desk → Bed). Apply the corrected Desk → Bed → Desk → Bed layout. A backup design is created first.</p><button className="primary-button" onClick={()=>applyCorrectedLayout(project.id)}>Apply Corrected Bedroom Layout</button></div>}
           <div className="field-group wall-vis"><h3>3D Wall Visibility <small>viewing only</small></h3>
             <div className="finish-cards wall-vis-cards" role="radiogroup" aria-label="3D wall visibility">
               {([['solid','All Walls Solid','Default — every wall opaque'],['cutaway','Cutaway View','Hides the near walls for an overview'],['transparent','Transparent Walls','See through every wall']] as [WallView,string,string][]).map(([v,label,hint])=><button key={v} role="radio" aria-checked={prefs.wallView===v} className={prefs.wallView===v?'active':''} onClick={()=>setPrefs(p=>({...p,wallView:v}))}><span className={`wv-swatch wv-${v}`}/><b>{label}</b><small>{hint}</small></button>)}

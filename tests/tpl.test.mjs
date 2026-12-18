@@ -65,3 +65,24 @@ test('bottom wall order is DESK -> BED -> DESK -> BED, inside the room, no overl
   assert.ok(row[0].x - row[0].width / 2 >= 0 && row[3].x + row[3].width / 2 <= p.room.width)
   assert.equal(p.doors[0].start, 368); assert.equal(p.doors[0].width, 90)
 })
+
+import { upgradeBedroomLayout, hasOldBedroomLayout } from '../src/template.ts'
+test('rooms saved with the old Bed-Desk-Bed layout are upgraded safely with a backup', () => {
+  const fresh = buildActualBedroom()
+  assert.equal(hasOldBedroomLayout(fresh), false)
+  assert.equal(upgradeBedroomLayout(fresh), null)
+  const old = JSON.parse(JSON.stringify(fresh))
+  // the pre-correction template had ONE desk (no Desk 2 / its overhead unit)
+  old.layouts[0].furniture = old.layouts[0].furniture.filter(i => i.name !== 'Desk 2' && !['Desk 2', 'Desk 2 Overhead Unit'].includes(i.part?.section))
+  const f = old.layouts[0].furniture
+  f.find(i => i.name === 'Bed 1 (left)').name = 'West Single Bed'; f.find(i => i.name === 'Bed 2 (right)').name = 'East Single Bed'; f.find(i => i.name === 'Desk 1 (left)').name = 'Study Desk'
+  const keepIds = f.filter(i => i.kind === 'part' && i.part.section === 'Top Trim').map(i => i.id)
+  const up = upgradeBedroomLayout(old)
+  assert.ok(up && up.designs === 1)
+  const nf = up.project.layouts[0].furniture
+  assert.deepEqual(nf.filter(i => i.kind === 'desk' || i.kind === 'bed').sort((a, b) => a.x - b.x).map(i => i.kind), ['desk', 'bed', 'desk', 'bed'])
+  assert.ok(keepIds.every(id => nf.some(i => i.id === id)), 'unrelated items kept')
+  assert.equal(up.project.layouts.length, 2); assert.ok(up.project.layouts[1].name.startsWith('Backup '))
+  assert.equal(hasOldBedroomLayout(up.project), false, 'backup design does not re-trigger the offer')
+  assert.equal(upgradeBedroomLayout(up.project), null, 'idempotent')
+})

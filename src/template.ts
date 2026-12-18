@@ -155,3 +155,40 @@ export function buildActualBedroom(): Project {
   project.layouts = [layout]; project.activeLayoutId = layout.id
   return clone(project)
 }
+
+// ---------------------------------------------------------------------------
+// Upgrade path for rooms saved BEFORE the Desk -> Bed -> Desk -> Bed correction.
+// The old furniture (Bed / Desk / Bed with towers) is swapped for the corrected
+// assembly; everything else in the design is left exactly as it is. A backup
+// copy of every affected design is added first.
+const OLD_NAMES = new Set(['West Single Bed', 'East Single Bed', 'Study Desk', 'Monitor', 'Desk Chair'])
+const OLD_SECTIONS = new Set(['West Shelving Unit', 'East Shelving Unit', 'Plastic Drawers', 'Desk Overhead Unit', 'Study Desk'])
+const NEW_SECTIONS = new Set(['West Shelving Unit', 'East Shelving Unit', 'Plastic Drawers', 'Desk 1 Overhead Unit', 'Desk 2 Overhead Unit', 'Desk 1 (left)', 'Desk 2'])
+const isOldAssembly = (f: Furniture) => OLD_NAMES.has(f.name) || (!!f.part?.section && OLD_SECTIONS.has(f.part.section))
+const isNewAssembly = (f: Furniture) => f.kind === 'bed' || f.kind === 'desk' || f.kind === 'monitor' || f.name === 'Desk Chair' || f.name === 'Desk 2 Chair' || (!!f.part?.section && NEW_SECTIONS.has(f.part.section))
+/** Old arrangement present: both original beds and the single study desk. */
+const isBackup = (l: Layout) => l.name.startsWith('Backup ')
+const isOldLayout = (l: Layout) => !isBackup(l) && ['West Single Bed', 'East Single Bed', 'Study Desk'].every(n => l.furniture.some(f => f.name === n))
+export const hasOldBedroomLayout = (p: Project) => p.layouts.some(isOldLayout)
+
+export function upgradeBedroomLayout(project: Project, stamp = new Date()): { project: Project; designs: number; removed: number; added: number } | null {
+  if (!hasOldBedroomLayout(project)) return null
+  const next = clone(project), fresh = buildActualBedroom().layouts[0].furniture.filter(isNewAssembly)
+  const day = stamp.toISOString().slice(0, 10)
+  let designs = 0, removed = 0, added = 0
+  const backups: Layout[] = []
+  for (const l of next.layouts) {
+    if (!isOldLayout(l)) continue
+    const copyIds = new Map(l.furniture.map(f => [f.id, uid()])), copyGroups = new Map<string, string>()
+    backups.push({ id: uid(), name: `Backup ${day} — ${l.name} (before corrected layout)`, appearance: clone(l.appearance),
+      furniture: l.furniture.map(f => ({ ...clone(f), id: copyIds.get(f.id)!, supportId: f.supportId ? copyIds.get(f.supportId) : undefined, groupId: f.groupId ? (copyGroups.get(f.groupId) ?? (copyGroups.set(f.groupId, uid()), copyGroups.get(f.groupId)!)) : undefined })) })
+    const keep = l.furniture.filter(f => !isOldAssembly(f))
+    removed += l.furniture.length - keep.length
+    const gid = new Map<string, string>(), ids = new Map<string, string>()
+    const add = fresh.map(f => { const id = uid(); ids.set(f.id, id); return { ...clone(f), id } }).map(f => ({ ...f, supportId: f.supportId ? ids.get(f.supportId) : undefined, groupId: f.groupId ? (gid.get(f.groupId) ?? (gid.set(f.groupId, uid()), gid.get(f.groupId)!)) : undefined }))
+    added += add.length; designs++
+    l.furniture = [...keep, ...add]
+  }
+  next.layouts.push(...backups)
+  return { project: next, designs, removed, added }
+}
