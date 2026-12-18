@@ -1,3 +1,4 @@
+import { isArtKind, isCeilingKind, isFanKind } from './fixtures.ts'
 import type { Door, Furniture, FurnitureKind, Project, WallName } from './model'
 import { clone } from './compat'
 
@@ -150,7 +151,7 @@ export function followSupport(child: Furniture, before: Furniture, after: Furnit
   return { ...child, x: after.x + lx * Math.cos(next) - ly * Math.sin(next), y: after.y + lx * Math.sin(next) + ly * Math.cos(next), rotation: child.rotation + after.rotation - before.rotation }
 }
 /** Solid items collide; rugs and wall-mounted mirrors are not floor furniture. */
-export const isSolid = (f: Furniture) => f.kind !== 'rug' && f.mount !== 'wall'
+export const isSolid = (f: Furniture) => f.kind !== 'rug' && f.mount !== 'wall' && !isCeilingKind(f.kind) && !isArtKind(f.kind)
 const WALL_ORDER: WallName[] = ['top', 'right', 'bottom', 'left']
 const solidWalls = (project: RoomLike) => WALL_ORDER.filter(w => (project.walls?.[w]?.type ?? 'solid') === 'solid')
 /** Rotation that makes an item's front (local +y) face into the room from `wall`. */
@@ -189,7 +190,8 @@ export function nextWall(f: Furniture, project: RoomLike): WallName | null {
 }
 export function collides(f: Furniture, all: Furniture[], gap = 0) {
   // A 0.5 cm tolerance lets snapped sections and furniture sit flush without warnings.
-  return isSolid(f) && all.some(o => o.id !== f.id && isSolid(o) && f.supportId !== o.id && o.supportId !== f.id && overlaps(f, o, gap - .5))
+  // Pieces of one unit (wardrobe doors, shelves, ...) are meant to touch and overlap.
+  return isSolid(f) && all.some(o => o.id !== f.id && isSolid(o) && !(f.groupId && f.groupId === o.groupId) && f.supportId !== o.id && o.supportId !== f.id && overlaps(f, o, gap - .5))
 }
 
 /** Hinge, closed-leaf direction and swing side of a door, in room coordinates. */
@@ -211,7 +213,7 @@ function edgeSamples(f: Furniture): Point[] {
   return out
 }
 export function doorBlocked(f: Furniture, project: Project) {
-  if (isOutdoorItem(f)) return false
+  if (isOutdoorItem(f) || !isSolid(f)) return false
   const samples = edgeSamples(f)
   return project.doors.some(door => {
     const g = doorGeometry(project, door)
@@ -236,6 +238,16 @@ export function warnings(f: Furniture, all: Furniture[], project: Project): stri
     if (project.doors.some(d => hit(d, 0, d.height)) || project.windows.some(w => hit(w, w.sill, w.sill + w.height))) result.push('Covers a door or window on this wall')
     if (project.walls?.[f.wall]?.type !== 'solid') result.push('This wall is not solid — move the mirror to a solid wall')
     if (top > project.room.ceiling + .01) result.push('Taller than the wall')
+  }
+  if (isCeilingKind(f.kind)) {
+    const low = project.room.ceiling - f.height
+    if (f.height > project.room.ceiling) result.push('Taller than the ceiling height')
+    else if (low < 205) result.push(`Hangs ${Math.round(low)} cm above the floor — less than 205 cm head clearance`)
+    if (isFanKind(f.kind)) {
+      const r = Math.min(f.width, f.depth) / 2, hit = all.find(o => o.id !== f.id && !isCeilingKind(o.kind) && o.mount !== 'wall' && o.kind !== 'rug' && (o.lift ?? 0) + o.height > low - 20 && overlaps({ ...f, rotation: 0, width: r * 2, depth: r * 2, kind: 'rug', rugShape: 'circle' } as Furniture, o))
+      if (hit) result.push(`Blades are too close to ${hit.name} (${Math.round((hit.lift ?? 0) + hit.height)} cm high)`)
+    }
+    return result
   }
   if (!isSolid(f)) return result
   if (collides(f, all)) result.push('Overlaps another furniture item')
