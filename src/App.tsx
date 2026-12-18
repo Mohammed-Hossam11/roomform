@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
-import { MoreHorizontal, Fan, LampCeiling, Shirt, Target, Armchair, Circle, Menu, Move, Pencil as PencilIcon, SlidersHorizontal, Sofa as SofaIcon, Upload as UploadIcon, Lightbulb, RectangleVertical, Search, Tv, BedDouble, Box, Check, ChevronDown, CircleAlert, CircleHelp, Compass, CloudOff, Copy, Download, FilePlus2, Footprints, Gamepad2, Grid3X3, House, Layers3, LayoutGrid, LoaderCircle, Maximize2, Monitor, Paintbrush, Pencil, Plus, RectangleHorizontal, Redo2, RotateCw, Ruler, Save, Sofa, Sparkles, Sprout, Sun, Table2, Trash2, Undo2, Upload, View, X, Group, Ungroup } from 'lucide-react'
+import { MoreHorizontal, Fan, LampCeiling, Shirt, Target, Armchair, Circle, Menu, Move, Pencil as PencilIcon, SlidersHorizontal, Sofa as SofaIcon, Upload as UploadIcon, Lightbulb, RectangleVertical, Search, Tv, BedDouble, Box, Check, ChevronDown, CircleAlert, CircleHelp, Compass, CloudOff, Copy, Download, FilePlus2, Footprints, Gamepad2, Grid3X3, House, Layers3, LayoutGrid, LoaderCircle, Maximize2, Monitor, Paintbrush, Pencil, Plus, RectangleHorizontal, Redo2, RotateCw, Ruler, Save, Sofa, Sparkles, Sprout, Sun, Table2, Trash2, Undo2, Upload, View, X, Group, Ungroup, Star, ChevronRight } from 'lucide-react'
 import FloorPlan from './FloorPlan'
 import { anyDialogOpen, Modal, NumberField, Segmented, Toast, useDialogs } from './ui'
 type AddOptions={width:number;depth:number;height:number;rugShape?:'rectangle'|'circle';mount?:MirrorMount;chaise?:'left'|'right';armDepth?:number}
@@ -8,9 +8,11 @@ import { clone, onMediaChange } from './compat'
 import { AppErrorBoundary } from './ErrorBoundary'
 import Home from './Home'
 import { OnboardingTour, SPLASH_THIS_LOAD, WelcomeInvite, WelcomeSplash, readOnboarding, writeOnboarding, type OnboardingStatus } from './Onboarding'
-import { activeLayout, activeRoom, catalog, CATEGORIES, frameColors, isMirrorKind, lugoColors, lugoFabrics, mirrorDepth, mirrorSpecs, woodFinishes, type LugoFabric, type MirrorMount, createRoom, defaultAppearance, floorPresets, freshCopy, gamingPresets, isOutdoorKind, loadStudio, newFurniture, normalizeProject, normalizeStudio, palette, ROOM_LIMITS, rugColors, saveStudio, uid, wallPresets, type FloorMaterial, type Furniture, type FurnitureKind, type Material, type Project, type RoomType, type Studio, type WallName, type WallType } from './model'
-import { attachedTo, hostOf, canSupport, clampInside, doorBlocked, isLShape, lArm, findSupport, followSupport, isEligibleSupport, mountNearest, mountOnWall, nextWall, wallFrame, fitOpenings, inside, isSolid, openingIssues, overlaps, placeNear, resizeRoom, warnings } from './geometry'
+import { activeLayout, activeRoom, catalog, catalogEntry, presetKey, CATEGORIES, frameColors, isMirrorKind, lugoColors, lugoFabrics, mirrorDepth, mirrorSpecs, woodFinishes, type LugoFabric, type MirrorMount, createRoom, defaultAppearance, floorPresets, freshCopy, gamingPresets, isOutdoorKind, loadStudio, newFurniture, normalizeProject, normalizeStudio, palette, ROOM_LIMITS, rugColors, saveStudio, uid, wallPresets, type FloorMaterial, type Furniture, type FurnitureKind, type Material, type Project, type RoomType, type Studio, type WallName, type WallType } from './model'
+import { topOf, attachedTo, hostOf, canSupport, clampInside, doorBlocked, isLShape, lArm, findSupport, followSupport, isEligibleSupport, mountNearest, mountOnWall, nextWall, wallFrame, fitOpenings, inside, isSolid, openingIssues, overlaps, placeNear, resizeRoom, warnings } from './geometry'
 import { generateIdeas } from './generator'
+import { isComplexKind, type Resolved } from './placement'
+import type { PlacementSession } from './Placement3D'
 import { CeilingPanel, FinishPanel, FixturePanel, PartsPanel } from './Panels'
 import { isArtKind, isCeilingKind, isFanKind, isLightKind } from './fixtures'
 import { ACTUAL_BEDROOM_ID, RENOVATION_ID, RENOVATION_NAME, buildActualBedroom, hasOldBedroomLayout, upgradeBedroomLayout } from './template'
@@ -24,7 +26,11 @@ import { fromCm, NewRoomModal, RoomsPanel, RoomStructure, toCm, type Unit } from
 import { floorDataUrl } from './textures'
 import { buildHaven, chaiseSide, officialHavenColors, clampGroup, fabricNames, groupOf, groupSize, havenColors, hvOf, mirrorGroup, resizeModule, rotateGroup, sameGroup, scaleGroup, translate, unionBounds, type Arrangement, type Fabric } from './sofa'
 
-const icons: Record<FurnitureKind,typeof BedDouble>={bed:BedDouble,wardrobe:Box,'wardrobe-l':Box,'wardrobe-l-mirror':Box,'wardrobe-lux':Box,desk:Monitor,bedside:Table2,dresser:Table2,sofa:Armchair,shelf:Layers3,chair:Armchair,gaming:Gamepad2,haven:Sofa,shoe:Footprints,rug:RectangleHorizontal,custom:Maximize2,monitor:Monitor,vase:Circle,decor:Circle,'outdoor-sofa':Sofa,'garden-chair':Armchair,'outdoor-table':Table2,lounger:Sun,planter:Sprout,'mirror-rect':RectangleVertical,'mirror-arch':RectangleVertical,'mirror-round':Circle,'mirror-oval':Circle,'mirror-wavy':RectangleVertical,'mirror-organic':Circle,'mirror-vanity':RectangleVertical,'mirror-floor':RectangleVertical,'tv-unit':Tv,'tv-stand':Tv,'rattan-table':Table2,'lugo-chair':Armchair,'halo-table':Circle,part:Box,'fan-classic':Fan,'fan-minimal':Fan,'fan-five':Fan,'fan-lowprofile':Fan,'fan-led':Fan,'light-downlight':Lightbulb,'light-surface':Lightbulb,'light-spot':Lightbulb,'light-track':LampCeiling,'light-strip':Lightbulb,'light-pendant':LampCeiling,'art-pitch':RectangleVertical,'art-jersey':Shirt,'art-dartboard':Target}
+const icons: Record<FurnitureKind,typeof BedDouble>={bed:BedDouble,wardrobe:Box,'wardrobe-l':Box,'wardrobe-l-mirror':Box,'wardrobe-lux':Box,desk:Monitor,bedside:Table2,dresser:Table2,sofa:Armchair,shelf:Layers3,chair:Armchair,gaming:Gamepad2,haven:Sofa,shoe:Footprints,rug:RectangleHorizontal,custom:Maximize2,monitor:Monitor,vase:Circle,decor:Circle,'outdoor-sofa':Sofa,'garden-chair':Armchair,'outdoor-table':Table2,lounger:Sun,planter:Sprout,'mirror-rect':RectangleVertical,'mirror-arch':RectangleVertical,'mirror-round':Circle,'mirror-oval':Circle,'mirror-wavy':RectangleVertical,'mirror-organic':Circle,'mirror-vanity':RectangleVertical,'mirror-floor':RectangleVertical,'tv-unit':Tv,'tv-stand':Tv,'rattan-table':Table2,'lugo-chair':Armchair,'halo-table':Circle,part:Box,'fan-classic':Fan,'fan-minimal':Fan,'fan-five':Fan,'fan-lowprofile':Fan,'fan-led':Fan,'light-downlight':Lightbulb,'light-surface':Lightbulb,'light-spot':Lightbulb,'light-track':LampCeiling,'light-strip':Lightbulb,'light-pendant':LampCeiling,'art-pitch':RectangleVertical,'art-jersey':Shirt,'art-dartboard':Target,'art-frame':RectangleVertical,'art-canvas':RectangleVertical,'art-clock':Circle,'art-panel':Layers3,'art-sconce':Lightbulb,'art-shelf':Layers3,'art-tv':Tv,'art-curtain':RectangleVertical,'art-blind':Layers3}
+type LibPrefs={fav:string[];recent:string[];open:string[]}
+const LIB_KEY='roomform-library'
+const readLib=():LibPrefs=>{const d:LibPrefs={fav:[],recent:[],open:['Beds & Bedroom']};try{const v=JSON.parse(localStorage.getItem(LIB_KEY)||'{}');return{fav:Array.isArray(v.fav)?v.fav:d.fav,recent:Array.isArray(v.recent)?v.recent:d.recent,open:Array.isArray(v.open)?v.open:d.open}}catch{return d}}
+const dimText=(c:{kind:FurnitureKind;width:number;depth:number;height:number})=>c.kind==='mirror-round'?`⌀ ${c.width} cm`:c.kind==='halo-table'?`⌀ ${c.width} × ${c.height} cm`:c.kind.startsWith('mirror-')||isArtKind(c.kind)?`${c.width} × ${c.height} cm`:c.kind==='rug'?`${c.width} × ${c.depth} cm`:`${c.width} × ${c.depth} × ${c.height} cm`
 const Room3D = lazy(() => import('./Room3D'))
 const copy=(p:Project):Project=>clone(p)
 const WALLS:WallName[]=['top','right','bottom','left']
@@ -37,8 +43,8 @@ function ActionButton({children,onClick,title,disabled=false}:{children:ReactNod
  *  round items a diameter, rugs have no height. */
 /** Shown when a library item is chosen: set its size (and shape-specific
  *  options) before it is placed. Bottom sheet on phones. */
-function AddFurnitureModal({kind,roomName,maxSide,ceiling,preview,onAdd,onClose}:{kind:FurnitureKind;roomName:string;maxSide:number;ceiling:number;preview:ReactNode;onAdd:(o:AddOptions)=>string|null;onClose:()=>void}) {
-  const c=catalog.find(x=>x.kind===kind)!
+function AddFurnitureModal({kind,presetId,roomName,maxSide,ceiling,preview,onAdd,onPlace3D,onClose}:{kind:FurnitureKind;presetId?:string;onPlace3D?:(o:AddOptions)=>string|null;roomName:string;maxSide:number;ceiling:number;preview:ReactNode;onAdd:(o:AddOptions)=>string|null;onClose:()=>void}) {
+  const c=catalogEntry(kind,presetId)
   const mirror=isMirrorKind(kind), mounts=mirror?mirrorSpecs[kind as keyof typeof mirrorSpecs].mounts:[]
   const r=(v:number)=>String(Math.round(v*10)/10)
   const lShape=kind==='wardrobe-l'||kind==='wardrobe-l-mirror', lux=kind==='wardrobe-lux'
@@ -64,7 +70,7 @@ function AddFurnitureModal({kind,roomName,maxSide,ceiling,preview,onAdd,onClose}
       :[{key:'width' as Key,label:'Width',hint:'Side to side',lo:5,hi:maxSide},...(mirror?[]:[{key:'depth' as Key,label:'Length',hint:'Front to back',lo:5,hi:maxSide}])]),
     ...(kind==='rug'||kind==='mirror-round'?[]:[{key:'height' as Key,label:mirror?'Mirror height':'Height',lo:1,hi:ceiling}]),
   ]
-  const submit=()=>{
+  const submit=(place=false)=>{
     for(const f of fields){const v=Number(vals[f.key]);const msg=vals[f.key].trim()===''||!Number.isFinite(v)||v<=0?`${f.label} must be a positive number.`:v<f.lo?`${f.label} must be at least ${f.lo} cm.`:v>f.hi?`${f.label} cannot exceed ${Math.round(f.hi)} cm.`:'';if(msg){setError(msg);return}}
     const n=(k:Key)=>Number(vals[k])
     let width=n('width'),depth=n('depth'),height=n('height')
@@ -73,7 +79,7 @@ function AddFurnitureModal({kind,roomName,maxSide,ceiling,preview,onAdd,onClose}
     else if(kind==='rug'){height=c.height;if(rugShape==='circle')width=depth=n('diameter')}
     if(lux&&cornerSize(n('arm'),n('arm'))+Math.max(width,depth)>maxSide){setError('That wardrobe is longer than this room allows.');return}
     if(lShape&&n('arm')>Math.min(width,depth)-20){setError('Wardrobe depth must be at least 20 cm less than the shorter side.');return}
-    const err=onAdd({width,depth,height,rugShape:kind==='rug'?rugShape:undefined,mount:mirror?mount:undefined,chaise:kind==='haven'?chaise:undefined,armDepth:lShape||lux?n('arm'):undefined})
+    const err=(place&&onPlace3D?onPlace3D:onAdd)({width,depth,height,rugShape:kind==='rug'?rugShape:undefined,mount:mirror?mount:undefined,chaise:kind==='haven'?chaise:undefined,armDepth:lShape||lux?n('arm'):undefined})
     if(err)setError(err)
   }
   return <Modal title={`${c.name} Dimensions`} subtitle={`Set the size before adding it to ${roomName}.`} onClose={onClose} sheet className="add-modal" leading={preview}>
@@ -89,7 +95,7 @@ function AddFurnitureModal({kind,roomName,maxSide,ceiling,preview,onAdd,onClose}
       {lShape&&<small className="field-note">A corner unit: Side A runs along the back, Side B along the left. Rotate it to fit any corner.</small>}
       {mirror&&mount==='wall'&&<small className="field-note">Hung on the nearest free solid wall — adjust the wall and height after adding.</small>}
       {error&&<div className="modal-error" role="alert"><CircleAlert size={16}/>{error}</div>}
-      <div className="modal-actions"><button type="button" className="ghost-button" onClick={onClose}>Cancel</button><button type="submit" className="primary-button"><Plus size={16}/> Add to Room</button></div>
+      <div className="modal-actions"><button type="button" className="ghost-button" onClick={onClose}>Cancel</button>{onPlace3D&&<button type="button" className="ghost-button place3d-button" onClick={()=>submit(true)}><Box size={16}/> Place in 3D</button>}<button type="submit" className="primary-button"><Plus size={16}/> Add to Room</button></div>
     </form>
   </Modal>
 }
@@ -250,7 +256,7 @@ export default function App() {
     if(!fitted){setNotice(`${item.name} cannot fit inside the room at that size and angle.`);return false}
     const previous=furniture.find(f=>f.id===item.id)
     let support=findSupport(fitted,furniture.filter(f=>f.id!==item.id))
-    if(support&&support.height+fitted.height>RC){support=undefined;if(previous?.supportId){setNotice(`${item.name} would be taller than the ceiling on that surface.`);return false}}
+    if(support&&topOf(support)+fitted.height>RC){support=undefined;if(previous?.supportId){setNotice(`${item.name} would be taller than the ceiling on that surface.`);return false}}
     if(support&&support.id!==previous?.supportId&&fitted.kind==='tv-stand')fitted={...fitted,rotation:support.rotation+180}
     fitted={...fitted,supportId:support?.id}
     if(!support&&furniture.some(other=>isEligibleSupport(fitted!,other)&&overlaps(fitted!,other))){
@@ -319,8 +325,8 @@ export default function App() {
     return g
   }
   const sizeText=(o?:AddOptions)=>o?(o.rugShape==='circle'||o.width===o.depth&&(o as AddOptions).rugShape!==undefined?`⌀ ${o.width} cm`:`${o.width} × ${o.depth} cm`):''
-  const add=(kind:FurnitureKind,x?:number,y?:number,opts?:AddOptions):string|null=>{
-    const label=catalog.find(c=>c.kind===kind)?.name??'This item'
+  const add=(kind:FurnitureKind,x?:number,y?:number,opts?:AddOptions,presetId?:string):string|null=>{
+    const label=catalogEntry(kind,presetId).name
     const noFit=`${label}${opts?` at ${sizeText(opts)}`:''} does not fit inside ${project.name} (${RW} × ${RD} cm). Try smaller dimensions.`
     if(kind==='wardrobe-lux'){
       const built=buildLux(0,0,{lengthA:opts?.width,lengthB:opts?.depth,depth:opts?.armDepth,height:opts?.height})
@@ -353,7 +359,7 @@ export default function App() {
       return null
     }
     if(isMirrorKind(kind)&&(opts?.mount??mirrorSpecs[kind].mounts[0])==='wall'){
-      const proto=withOptions({...newFurniture(kind,x??RW/2,y??RD/2),mount:'wall'},opts)
+      const proto=withOptions({...newFurniture(kind,x??RW/2,y??RD/2,presetId),mount:'wall'},opts)
       let placed:Furniture|null=x!==undefined&&y!==undefined?mountNearest(proto,project,{x,y}):null
       if(!placed){ // first spot on a solid wall that clears doors, windows and other mirrors
         search: for(const w of ['top','left','right','bottom'] as WallName[]){const L=wallFrame(w,project).length;for(let a=L/2,k=0;k<40;k++,a=L/2+(k%2?1:-1)*Math.ceil(k/2)*20){const t=mountOnWall(proto,project,w,a);if(t&&!warnings(t,furniture,project).length&&!furniture.some(f=>f.mount==='wall'&&f.wall===w&&Math.abs((f.along??0)-(t.along??0))<(f.width+t.width)/2)){placed=t;break search}}}
@@ -364,14 +370,14 @@ export default function App() {
       update(d=>{activeLayout(d).furniture.push(item)});setSelectedId(item.id);return null
     }
     if(isArtKind(kind)){
-      const proto={...newFurniture(kind,x??RW/2,y??RD/2),mount:'wall' as const}
+      const proto={...newFurniture(kind,x??RW/2,y??RD/2,presetId),mount:'wall' as const}
       const placed=(x!==undefined&&y!==undefined?mountNearest(proto,project,{x,y}):null)??mountOnWall(proto,project)
       if(!placed)return `${label} needs a solid wall to hang on.`
       update(d=>{activeLayout(d).furniture.push(placed)});setSelectedId(placed.id);return null
     }
     if(isCeilingKind(kind)){
       // Fans and lights hang from the ceiling: they never collide with furniture, so start them mid-room.
-      const proto=newFurniture(kind,x??RW/2,y??RD/2)
+      const proto=newFurniture(kind,x??RW/2,y??RD/2,presetId)
       if(proto.height>RC-20)return `${label} (${Math.round(proto.height)} cm) is too tall for a ${RC} cm ceiling.`
       const placed=clampInside(proto,project);if(!placed)return noFit
       update(d=>{activeLayout(d).furniture.push(placed)});setSelectedId(placed.id)
@@ -379,7 +385,7 @@ export default function App() {
       return null
     }
     const outside=isOutdoorKind(kind)&&project.outdoor.visible&&project.outdoor.ground!=='none'
-    let item=withOptions(newFurniture(kind,x??RW/2,y??(outside?RD+Math.min(120,project.outdoor.extend.bottom/2):RD/2)),opts)
+    let item=withOptions(newFurniture(kind,x??RW/2,y??(outside?RD+Math.min(120,project.outdoor.extend.bottom/2):RD/2),presetId),opts)
     if(isMirrorKind(kind)&&!opts)item={...item,depth:mirrorDepth(item.mount??'free',item.height)}
     if(item.height>RC&&!isOutdoorKind(kind))return `${label} (${Math.round(item.height)} cm tall) is taller than the ${RC} cm ceiling.`
     const fitted=clampInside(item,project)
@@ -394,18 +400,52 @@ export default function App() {
         if(unit){const centered=clampInside({...item,x:unit.x,y:unit.y,rotation:unit.rotation+180},project);if(centered&&canSupport(centered,unit))item=centered}
       }
       const support=findSupport(item,furniture)
-      if(support&&support.height+item.height<=RC)item={...item,supportId:support.id,rotation:kind==='tv-stand'?support.rotation+180:item.rotation}
+      if(support&&topOf(support)+item.height<=RC)item={...item,supportId:support.id,rotation:kind==='tv-stand'?support.rotation+180:item.rotation}
       else if(furniture.some(other=>isEligibleSupport(item,other)&&overlaps(item,other))){const free=placeNear({...item,supportId:undefined},furniture,project);if(free?.free)item=free.item}
     }
     update(d=>{activeLayout(d).furniture.push(item)});setSelectedId(item.id)
     if(warnings(item,[...furniture,item],project).length)setNotice('Item added. Review the highlighted placement warning.')
     return null
   }
-  const [addDraft,setAddDraft]=useState<{kind:FurnitureKind;x?:number;y?:number}|null>(null)
+  const [addDraft,setAddDraft]=useState<{kind:FurnitureKind;presetId?:string;x?:number;y?:number}|null>(null)
+  const [lib,setLib]=useState<LibPrefs>(readLib)
+  const saveLib=(f:(l:LibPrefs)=>LibPrefs)=>setLib(l=>{const n=f(l);try{localStorage.setItem(LIB_KEY,JSON.stringify(n))}catch{/* storage full or blocked: preferences are optional */};return n})
+  const markRecent=(key:string)=>saveLib(l=>({...l,recent:[key,...l.recent.filter(k=>k!==key)].slice(0,6)}))
+  const openDraftFor=(key:string,x?:number,y?:number)=>{const c=catalog.find(e=>presetKey(e)===key);if(!c)return;markRecent(key);setAddDraft({kind:c.kind,presetId:c.id,x,y})}
+  // ---- 3D placement (drag from the library, or "Place in 3D"); the hologram lives in Placement3D
+  const [placing,setPlacing]=useState<(PlacementSession&{opts?:AddOptions})|null>(null)
+  const [placeRot,setPlaceRot]=useState(0),[confirmTick,setConfirmTick]=useState(0),[placeStatus,setPlaceStatus]=useState({valid:true,reason:''})
+  const startPlacement=(kind:FurnitureKind,presetId:string|undefined,tap:boolean,opts?:AddOptions)=>{
+    let proto=withOptions(newFurniture(kind,0,0,presetId),opts)
+    if(isArtKind(kind))proto={...proto,mount:'wall'}
+    if(isMirrorKind(kind)&&!opts)proto={...proto,depth:mirrorDepth(proto.mount??'free',proto.height)}
+    markRecent(presetId??kind)
+    setPlacing({proto,tap,presetId,opts});setPlaceRot(0);setPlaceStatus({valid:true,reason:''})
+    setSelectedId(null);setPickedWall(null);setAddDraft(null);if(isMobile)setPanel(null)
+    if(view!=='3d'){setView('3d')}
+  }
+  const finishPlacement=(r:Resolved)=>{
+    const sess=placing;if(!sess)return
+    if(!r.valid){setNotice(r.reason||'It cannot be placed there.');if(!sess.tap)setPlacing(null);return}
+    setPlacing(null)
+    const kind=sess.proto.kind
+    if(isComplexKind(kind)){const err=add(kind,r.item.x,r.item.y,sess.opts,sess.presetId);if(err)setNotice(err,'error');return}
+    update(d=>{activeLayout(d).furniture.push(r.item)});setSelectedId(r.item.id)
+  }
+  const libDrag=useRef<{x:number;y:number;suppress:boolean}|null>(null)
+  /** Mouse/pen press on a library card while the 3D view is open: moving the pointer starts the hologram preview. */
+  const beginLibDrag=(e:React.PointerEvent,c:typeof catalog[number])=>{
+    if(view!=='3d'||e.pointerType==='touch'||e.button!==0)return
+    const st={x:e.clientX,y:e.clientY,suppress:false};libDrag.current=st
+    const move=(ev:PointerEvent)=>{if(Math.hypot(ev.clientX-st.x,ev.clientY-st.y)<7)return;off();st.suppress=true;startPlacement(c.kind,c.id,false)}
+    const off=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',off);window.removeEventListener('pointercancel',off)}
+    window.addEventListener('pointermove',move);window.addEventListener('pointerup',off);window.addEventListener('pointercancel',off)
+  }
+  useEffect(()=>{if(view!=='3d'&&placing)setPlacing(null)},[view,placing])
   /** Popup "Add to Room": place with the chosen size, select it, ready to drag. */
   const addFromDraft=(o:AddOptions)=>{
     if(!addDraft)return null
-    const err=add(addDraft.kind,addDraft.x,addDraft.y,o)
+    const err=add(addDraft.kind,addDraft.x,addDraft.y,o,addDraft.presetId)
     if(err)return err
     setAddDraft(null);if(isMobile)setPanel(null)
     return null
@@ -638,7 +678,7 @@ export default function App() {
   const wallColor=(wall:'all'|WallName,color:string)=>update(d=>{const walls=activeLayout(d).appearance.walls;if(wall==='all'){for(const key of ['all','top','right','bottom','left'] as const)walls[key]=color}else walls[wall]=color})
   const floorChange=(material:FloorMaterial)=>update(d=>{const floor=activeLayout(d).appearance.floor;if(floor.material===material)return;floor.baseColor=material==='plain'&&floor.material==='plain'?floor.baseColor:floorPresets[material].color;floor.material=material})
   const rugPreset=(width:number,depth:number)=>{if(!selected||selected.kind!=='rug')return;updateFurniture({...selected,width,depth,rugShape:'rectangle'})}
-  useEffect(()=>{const handler=(e:KeyboardEvent)=>{if(anyDialogOpen()||addDraft||exportOpen||sizeOpen||roomConfirm||roomsOpen||newRoomOpen||wallChange)return;const target=e.target as HTMLElement;if(target.closest('input,textarea,select'))return;if((e.key==='Delete'||e.key==='Backspace')&&selected){e.preventDefault();remove()}else if(e.key==='Escape'&&(selected||pickedWall)){setSelectedId(null);setPickedWall(null)}else if(e.key.toLowerCase()==='r'&&selected&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();rotate90()}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();if(e.shiftKey)redo();else undo()}};window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler)})
+  useEffect(()=>{const handler=(e:KeyboardEvent)=>{if(anyDialogOpen()||placing||addDraft||exportOpen||sizeOpen||roomConfirm||roomsOpen||newRoomOpen||wallChange)return;const target=e.target as HTMLElement;if(target.closest('input,textarea,select'))return;if((e.key==='Delete'||e.key==='Backspace')&&selected){e.preventDefault();remove()}else if(e.key==='Escape'&&(selected||pickedWall)){setSelectedId(null);setPickedWall(null)}else if(e.key.toLowerCase()==='r'&&selected&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();rotate90()}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();if(e.shiftKey)redo();else undo()}};window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler)})
   const roomDirty=roomDraft.width!==String(fromCm(RW,unit))||roomDraft.depth!==String(fromCm(RD,unit))||roomDraft.ceiling!==String(fromCm(RC,unit))
   const floor=layout.appearance.floor, floorKind=floorPresets[floor.material].kind
   const currentWallColor=layout.appearance.walls[wallTarget]
@@ -684,12 +724,21 @@ export default function App() {
       {panel&&<div className="sheet-backdrop" onClick={()=>setPanel(null)} aria-hidden/>}
       <aside className={`sidebar left-sidebar ${panel==='library'?'sheet-open':''}`} aria-label="Furniture library">
         <div className="sheet-head"><span className="sheet-grip"/><strong>Furniture</strong><button onClick={()=>setPanel(null)} aria-label="Close"><X size={18}/></button></div>
-        <div className="side-heading"><span className="eyebrow">YOUR WORKSPACE</span><h2>Furniture library</h2><p>Drag an item onto the plan, or click to add it.</p></div>
-        <div className="library-search"><Search size={15}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search furniture, e.g. mirror, Ariika" aria-label="Search furniture"/>{query&&<button onClick={()=>setQuery('')} aria-label="Clear search"><X size={14}/></button>}</div>
-        {(()=>{const q=query.trim().toLowerCase();const match=(c:typeof catalog[number])=>!q||`${c.name} ${c.category} ${c.brand??''} ${c.kind}`.toLowerCase().includes(q)
+        <div className="side-heading"><span className="eyebrow">YOUR WORKSPACE</span><h2>Furniture library</h2><p>{view==='3d'?'Drag an item into the 3D room, or click it to set its size first.':'Drag an item onto the plan, or click to add it.'}</p></div>
+        <div className="library-search"><Search size={15}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search furniture, e.g. gaming chair, lamp" aria-label="Search furniture"/>{query&&<button onClick={()=>setQuery('')} aria-label="Clear search"><X size={14}/></button>}</div>
+        {(()=>{const q=query.trim().toLowerCase();const match=(c:typeof catalog[number])=>!q||`${c.name} ${c.category} ${c.brand??''} ${c.kind} ${c.extra?.model??''}`.toLowerCase().includes(q)
+          const card=(item:typeof catalog[number],tag='')=>{const key=presetKey(item),Icon=icons[item.kind],preview=LibraryPreview({kind:item.kind,color:item.color,accent:item.accent}),fav=lib.fav.includes(key)
+            return <div key={tag+key} className="catalog-row"><button className="catalog-item" draggable={view==='2d'} onDragStart={e=>{e.dataTransfer.setData('application/roomform',key);e.dataTransfer.effectAllowed='copy'}} onPointerDown={e=>beginLibDrag(e,item)} onClick={()=>{if(libDrag.current?.suppress){libDrag.current=null;return}openDraftFor(key)}}><span className="catalog-icon" style={{['--swatch' as string]:item.color}}>{preview??<Icon size={21} strokeWidth={1.65}/>}</span><span className="catalog-copy"><strong>{item.name}</strong><small>{dimText(item)}</small></span><Plus size={17} className="catalog-plus"/></button><button className={`catalog-fav ${fav?'on':''}`} aria-pressed={fav} aria-label={fav?`Remove ${item.name} from favorites`:`Add ${item.name} to favorites`} onClick={()=>saveLib(l=>({...l,fav:fav?l.fav.filter(k=>k!==key):[key,...l.fav]}))}><Star size={14}/></button></div>}
           const groups=CATEGORIES.map(cat=>[cat,catalog.filter(c=>c.category===cat&&match(c))] as const).filter(([,items])=>items.length)
+          const byKey=(keys:string[])=>keys.map(k=>catalog.find(c=>presetKey(c)===k)).filter((c):c is typeof catalog[number]=>!!c&&match(c))
+          const favs=byKey(lib.fav),recents=byKey(lib.recent).filter(c=>!lib.fav.includes(presetKey(c)))
           if(!groups.length)return <p className="library-empty">No furniture matches “{query}”.</p>
-          return groups.map(([cat,items])=><div key={cat}><div className="catalog-group">{cat}{cat==='Outdoor Furniture'&&<small>can stand on the outdoor area</small>}</div><div className="catalog-list">{items.map(item=>{const Icon=icons[item.kind];const preview=LibraryPreview({kind:item.kind,color:item.color,accent:item.accent});return <button key={item.kind} className="catalog-item" draggable onDragStart={e=>{e.dataTransfer.setData('application/roomform',item.kind);e.dataTransfer.effectAllowed='copy'}} onClick={()=>setAddDraft({kind:item.kind})}><span className="catalog-icon">{preview??<Icon size={21} strokeWidth={1.65}/>}</span><span className="catalog-copy"><strong>{item.name}</strong><small>{item.kind==='mirror-round'?`⌀ ${item.width} cm`:item.kind==='halo-table'?`⌀ ${item.width} × ${item.height} cm`:item.kind.startsWith('mirror-')?`${item.width} × ${item.height} cm`:`${item.width} × ${item.depth} cm`}</small></span><Plus size={17} className="catalog-plus"/></button>})}</div></div>)})()}
+          const toggle=(cat:string)=>saveLib(l=>({...l,open:l.open.includes(cat)?l.open.filter(c=>c!==cat):[...l.open,cat]}))
+          return <>
+            {favs.length>0&&<div><div className="catalog-group static">Favorites</div><div className="catalog-list">{favs.map(c=>card(c,'f'))}</div></div>}
+            {!q&&recents.length>0&&<div><div className="catalog-group static">Recently used</div><div className="catalog-list">{recents.map(c=>card(c,'r'))}</div></div>}
+            {groups.map(([cat,items])=>{const open=!!q||lib.open.includes(cat);return <div key={cat}><button className="catalog-group" aria-expanded={open} onClick={()=>{if(!q)toggle(cat)}}><ChevronRight size={14} className={open?'open':''}/>{cat}<small>{items.length}{cat==='Garden & Outdoor'?' · can stand on the outdoor area':''}</small></button>{open&&<div className="catalog-list">{items.map(c=>card(c))}</div>}</div>})}
+          </>})()}
         <div className="layout-section"><div className="section-title"><h3>Designs in {project.name}</h3><ActionButton title="New empty design" onClick={newLayout}><Plus size={17}/></ActionButton></div><p className="section-help">Each design shares this room's walls and openings but keeps its own furniture and finishes.</p>
           <div className="layout-list">{project.layouts.map((l,i)=><button key={l.id} className={`layout-option ${l.id===project.activeLayoutId?'active':''}`} onClick={()=>switchLayout(l.id)}><span className="layout-letter">{String.fromCharCode(65+(i%26))}</span><span><strong>{l.name}</strong><small>{l.furniture.length} items</small></span>{l.id===project.activeLayoutId&&<Check size={16}/>}</button>)}</div>
           <button className="idea-button" onClick={generate}><Sparkles size={17}/> Generate Layout Ideas</button>
@@ -697,7 +746,7 @@ export default function App() {
         </div>
       </aside>
       <main className="main-area"><div className={`canvas-header ${isMobile&&view==='3d'?'with-camera':''}`}><div><span className="eyebrow">{project.name.toUpperCase()} · CURRENT DESIGN</span><h1>{layout.name}</h1><p>{RW} × {RD} cm <span>·</span> ceiling {RC} cm <span>·</span> {furniture.length} furniture items</p></div><div className="canvas-header-actions"><button onClick={renameDesign}>Rename design</button>{view==='3d'&&<div className="camera-switch">{([['overview','3D Overview'],['inside','Inside Room'],['top','Top View'],...(project.outdoor.visible&&project.outdoor.ground!=='none'||Object.values(project.walls).some(w=>w.type!=='solid')?[['exterior','Exterior View'] as const]:[])] as const).map(([v,label])=><button key={v} className={camera===v?'active':''} onClick={()=>{setCamera(v);setViewReset(n=>n+1)}}>{isMobile?{overview:'Overview',inside:'Inside',top:'Top',exterior:'Outside'}[v]:label}</button>)}</div>}</div></div>
-        <div className="canvas-card">{view==='2d'?<FloorPlan project={project} furniture={furniture} selectedId={selectedId} showGrid={grid} measureMode={measureMode} snap={snap} mobile={isMobile} editMode={editMode} onSelect={id=>id?pickItem(id):setSelectedId(null)} onMove={item=>updateFurniture(item,false)} onMoveMany={items=>updateMany(items,false)} onCommit={checkpoint} onAdd={(kind,x,y)=>setAddDraft({kind,x,y})} onRotate={rotate90} onDuplicate={duplicate} onDelete={remove} onEditSize={()=>setSizeOpen(true)} groupState={groupable?(grouped?'grouped':'ungrouped'):null} onToggleGroup={toggleGroup} openDoors={openDoors}/>:<AppErrorBoundary onRecover={()=>setView('2d')}><Suspense fallback={<div className="view-loading">Loading 3D view…</div>}><Room3D wallView={prefs.wallView} edit={{enabled:true,selectedId,mode:editMode,snap,coarse:isCoarse,pickedWall,onSelect:id=>{setSelectedId(id);if(id)setPickedWall(null)},onPickItem:id=>{pickItem(id);setPickedWall(null)},onMove:item=>updateFurniture(item,false),onMoveMany:items=>updateMany(items,false),onCommit:checkpoint,onPickWall:w=>{setPickedWall(w);if(w)setWallTarget(w)}}} project={project} furniture={furniture} mode={camera} resetKey={viewReset} onReset={()=>setViewReset(n=>n+1)} openDoors={openDoors} onToggleDoor={id=>setOpenDoors(o=>({...o,[id]:!o[id]}))} onToggleAll={()=>setOpenDoors(o=>{const any=project.doors.some(d=>o[d.id]);return Object.fromEntries(project.doors.map(d=>[d.id,!any]))})}/></Suspense></AppErrorBoundary>}{view==='3d'&&<div className="wall-switch-float" role="radiogroup" aria-label="Wall visibility">{([['solid','Solid walls'],['cutaway','Cutaway'],['transparent','See-through']] as [WallView,string][]).map(([v,l])=><button key={v} role="radio" aria-checked={prefs.wallView===v} className={prefs.wallView===v?'active':''} onClick={()=>setPrefs(p=>({...p,wallView:v}))}>{l}</button>)}</div>}</div>
+        <div className="canvas-card">{view==='2d'?<FloorPlan project={project} furniture={furniture} selectedId={selectedId} showGrid={grid} measureMode={measureMode} snap={snap} mobile={isMobile} editMode={editMode} onSelect={id=>id?pickItem(id):setSelectedId(null)} onMove={item=>updateFurniture(item,false)} onMoveMany={items=>updateMany(items,false)} onCommit={checkpoint} onAdd={(key,x,y)=>openDraftFor(key,x,y)} onRotate={rotate90} onDuplicate={duplicate} onDelete={remove} onEditSize={()=>setSizeOpen(true)} groupState={groupable?(grouped?'grouped':'ungrouped'):null} onToggleGroup={toggleGroup} openDoors={openDoors}/>:<AppErrorBoundary onRecover={()=>setView('2d')}><Suspense fallback={<div className="view-loading">Loading 3D view…</div>}><Room3D wallView={prefs.wallView} placement={placing?{session:placing,rotation:placeRot,confirmTick,snap,onDrop:finishPlacement,onCancel:()=>setPlacing(null),onStatus:setPlaceStatus}:undefined} edit={{enabled:true,selectedId,mode:editMode,snap,coarse:isCoarse,pickedWall,onSelect:id=>{setSelectedId(id);if(id)setPickedWall(null)},onPickItem:id=>{pickItem(id);setPickedWall(null)},onMove:item=>updateFurniture(item,false),onMoveMany:items=>updateMany(items,false),onCommit:checkpoint,onPickWall:w=>{setPickedWall(w);if(w)setWallTarget(w)}}} project={project} furniture={furniture} mode={camera} resetKey={viewReset} onReset={()=>setViewReset(n=>n+1)} openDoors={openDoors} onToggleDoor={id=>setOpenDoors(o=>({...o,[id]:!o[id]}))} onToggleAll={()=>setOpenDoors(o=>{const any=project.doors.some(d=>o[d.id]);return Object.fromEntries(project.doors.map(d=>[d.id,!any]))})}/></Suspense></AppErrorBoundary>}{view==='3d'&&placing&&<div className={`place-bar ${placeStatus.valid?'':'bad'}`} role="status" aria-live="polite"><span className="place-msg"><strong>{placing.proto.name}</strong>{placeStatus.valid?(placing.tap?'Move it, then tap Place here':'Release to place · Esc cancels'):placeStatus.reason}</span>{placing.tap&&<><button onClick={()=>setPlaceRot(r=>(r+90)%360)} aria-label="Rotate 90 degrees"><RotateCw size={16}/> Rotate</button><button onClick={()=>setPlacing(null)}>Cancel</button><button className="primary" disabled={!placeStatus.valid} onClick={()=>setConfirmTick(n=>n+1)}>Place here</button></>}</div>}{view==='3d'&&<div className="wall-switch-float" role="radiogroup" aria-label="Wall visibility">{([['solid','Solid walls'],['cutaway','Cutaway'],['transparent','See-through']] as [WallView,string][]).map(([v,l])=><button key={v} role="radio" aria-checked={prefs.wallView===v} className={prefs.wallView===v?'active':''} onClick={()=>setPrefs(p=>({...p,wallView:v}))}>{l}</button>)}</div>}</div>
         {view==='2d'&&isMobile&&selected&&<div className="mobile-object-bar" role="toolbar" aria-label={`${selected.name} tools`}>
           <button className={editMode==='move'?'active':''} aria-pressed={editMode==='move'} onClick={()=>setEditMode('move')}><Move size={18}/><span>Move</span></button>
           <button className={editMode==='resize'?'active':''} aria-pressed={editMode==='resize'} disabled={selected.mount==='wall'||grouped} onClick={()=>setEditMode('resize')}><Maximize2 size={18}/><span>Resize</span></button>
@@ -894,7 +943,7 @@ export default function App() {
     {exportOpen&&<ExportDialog project={project} prefs={prefs.export} onPrefs={e=>setPrefs(p=>({...p,export:e}))} onClose={()=>setExportOpen(false)}
       onDownload2D={async e=>{const ok=await export2D(project,{dimensions:e.kind==='dimensioned',include:e.include,detail:e.detail});if(ok)setNotice('Floor plan image downloaded.','success');else setNotice('The floor plan image could not be created.','error');return ok}}
       onDownload3D={()=>{setExportOpen(false);if(view!=='3d'){setView('3d');setTimeout(()=>{if(!export3D(project))setNotice('Open the 3D view, then export again.','error')},1200)}else if(!export3D(project))setNotice('Open the 3D view before exporting its screenshot.','error')}}/>}
-    {addDraft&&<AddFurnitureModal key={addDraft.kind} kind={addDraft.kind} roomName={project.name} maxSide={maxSide} ceiling={RC} preview={LibraryPreview({kind:addDraft.kind,color:catalog.find(c=>c.kind===addDraft.kind)?.color,accent:catalog.find(c=>c.kind===addDraft.kind)?.accent})??(()=>{const Icon=icons[addDraft.kind];return <Icon size={24} strokeWidth={1.6}/>})()} onAdd={addFromDraft} onClose={()=>setAddDraft(null)}/>}
+    {addDraft&&(()=>{const ce=catalogEntry(addDraft.kind,addDraft.presetId);return <AddFurnitureModal key={addDraft.presetId??addDraft.kind} kind={addDraft.kind} presetId={addDraft.presetId} roomName={project.name} maxSide={maxSide} ceiling={RC} preview={LibraryPreview({kind:addDraft.kind,color:ce.color,accent:ce.accent})??(()=>{const Icon=icons[addDraft.kind];return <Icon size={24} strokeWidth={1.6}/>})()} onAdd={addFromDraft} onPlace3D={o=>{startPlacement(addDraft.kind,addDraft.presetId,true,o);return null}} onClose={()=>setAddDraft(null)}/>})()}
     {sizeOpen&&selected&&selected.kind==='wardrobe-lux'&&grouped&&<LuxSizeModal sections={luxSections(luxSet)} maxSide={maxSide} ceiling={RC} onApply={updateLux} onClose={()=>setSizeOpen(false)}/>}
     {sizeOpen&&selected&&!(selected.kind==='wardrobe-lux'&&grouped)&&<EditSizeModal item={grouped?{...selected,name:'Cloud Haven Sofa',...groupSize(members)}:selected} maxSide={maxSide} ceiling={RC} onApply={applySize} onClose={()=>setSizeOpen(false)}/>}
     {roomConfirm&&<Modal title="Some furniture will overlap" subtitle="The room changed, but not every item could find a free spot." onClose={()=>setRoomConfirm(null)}>

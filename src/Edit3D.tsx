@@ -14,7 +14,7 @@ import { useEffect, useMemo, useRef, type MutableRefObject } from 'react'
 import * as THREE from 'three'
 import type { Furniture, Project, WallName } from './model'
 import { isArtKind, isCeilingKind } from './fixtures'
-import { isCircular } from './geometry'
+import { isCircular, topOf } from './geometry'
 import { groupOf, unionBounds } from './sofa'
 import { moveTo, resizeStart, resizeTo, type ResizeStart } from './dragMove'
 
@@ -119,7 +119,7 @@ export function Selection3D({ edit, project, furniture, ceilingM, apiRef }: { ed
   useFrame(({ clock }) => { if (pulse.current) pulse.current.scale.setScalar(1 + Math.sin(clock.elapsedTime * 4) * .004) })
   if (!edit.enabled || !sel) return null
   const members = groupOf(sel, furniture)
-  const supportOf = (f: Furniture) => furniture.find(o => o.id === f.supportId)?.height ?? 0
+  const supportOf = (f: Furniture) => topOf(furniture.find(o => o.id === f.supportId) ?? { height: 0 } as Furniture)
   const W = project.room.width, D = project.room.depth
   const at = (f: Furniture) => [m(f.x - W / 2), 0, m(f.y - D / 2)] as [number, number, number]
   const box = (f: Furniture, color: string) => {

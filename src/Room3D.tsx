@@ -4,10 +4,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { DoorOpen, RotateCcw } from 'lucide-react'
 import { activeLayout, floorPresets, isMirrorKind, WALL_NAMES, type Door, type Furniture, type Project, type WallName } from './model'
-import { doorGeometry, exterior, lArm, wallFrame, wallInset, wallThickness } from './geometry'
+import { topOf, doorGeometry, exterior, lArm, wallFrame, wallInset, wallThickness } from './geometry'
 import { deskAccessories, lWardrobeLayout, mirrorOutline, type MirrorKind } from './parts'
 import { caneCanvas, fabricCanvas, floorCanvas, grainCanvas, GROUND_CM, groundCanvas, TILE_CM, upholsteryCanvas } from './textures'
 import { HAVEN, hvOf } from './sofa'
+import { hasModel, Model3D } from './Models3D'
+import Placement3D, { type PlacementProps } from './Placement3D'
 import { EditorBridge, Selection3D, type Edit3D, type EditApi } from './Edit3D'
 import { groupOf } from './sofa'
 import { ArchWindow3D, ceilingTexture, CabinetPart3D, Fan3D, Light3D, WallArt3D, wallTexture } from './Parts3D'
@@ -383,7 +385,8 @@ function SceneFurniture({item,roomWidth,roomDepth,sceneKey='',supportHeight=0,ha
   const x=m(item.x-roomWidth/2),z=m(item.y-roomDepth/2)
   const wood=item.color
   let body:ReactNode
-  if(isMirrorKind(item.kind)) body=<Mirror3D item={item} sceneKey={sceneKey}/>
+  if(hasModel(item.model)) body=<Model3D item={item}/>
+  else if(isMirrorKind(item.kind)) body=<Mirror3D item={item} sceneKey={sceneKey}/>
   else if(isFanKind(item.kind)) body=<Fan3D item={item} ceiling={ceilingM} real={real}/>
   else if(isLightKind(item.kind)) body=<Light3D item={item} real={real}/>
   else if(item.kind==='part') body=<CabinetPart3D item={item}/>
@@ -844,7 +847,9 @@ function OutdoorGround({project}:{project:Project}) {
   // Sits 3 cm below the interior floor so it never intersects the room's flooring.
   return <mesh rotation={[-Math.PI/2,0,0]} position={[cx,-.03,cz]} receiveShadow><planeGeometry args={[m(ext.right-ext.left),m(ext.bottom-ext.top)]}/><meshStandardMaterial map={tex} roughness={1}/></mesh>
 }
-export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDoors={},onToggleDoor,onToggleAll,edit,wallView='solid'}:{project:Project;furniture:Furniture[];mode:CameraView;resetKey?:number;onReset?:()=>void;openDoors?:Record<string,boolean>;onToggleDoor?:(id:string)=>void;onToggleAll?:()=>void;edit?:Edit3D;wallView?:WallView}) {
+export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDoors={},onToggleDoor,onToggleAll,edit:editProp,wallView='solid',placement}:{project:Project;furniture:Furniture[];mode:CameraView;resetKey?:number;onReset?:()=>void;openDoors?:Record<string,boolean>;onToggleDoor?:(id:string)=>void;onToggleAll?:()=>void;edit?:Edit3D;wallView?:WallView;placement?:PlacementProps}) {
+  // While a library item is being placed the existing editing handlers step aside (no accidental moves or deselects).
+  const edit=useMemo(()=>editProp&&placement?{...editProp,enabled:false}:editProp,[editProp,placement])
   const W=project.room.width, D=project.room.depth
   const w=m(W),d=m(D)
   const {doors,windows,ac}=project
@@ -918,7 +923,8 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
       </group>})()}
       {edit&&<EditorBridge edit={edit} project={project} furniture={furniture} apiRef={api}/>}
       {edit&&<Selection3D edit={edit} project={project} furniture={furniture} ceilingM={h} apiRef={api}/>}
-      {furniture.map(item=><SceneFurniture key={item.id} item={item} roomWidth={W} roomDepth={D} sceneKey={sceneKey} supportHeight={furniture.find(f=>f.id===item.supportId)?.height??0} hasMonitor={furniture.some(f=>f.kind==='monitor'&&f.supportId===item.id)} ceilingM={h} real={realLights.has(item.id)} onGrab={edit?.enabled?e=>{if(e.pointerType==='mouse'&&e.button!==0)return;if(selIds.has(item.id)&&edit.mode==='move'){e.stopPropagation();api.current?.begin(e,item)}}:undefined} onPick={edit?.enabled?e=>{if(e.delta>6)return;e.stopPropagation();edit.onPickItem(item.id)}:undefined}/>)}
+      {furniture.map(item=><SceneFurniture key={item.id} item={item} roomWidth={W} roomDepth={D} sceneKey={sceneKey} supportHeight={topOf(furniture.find(f=>f.id===item.supportId)??{height:0} as Furniture)} hasMonitor={furniture.some(f=>f.kind==='monitor'&&f.supportId===item.id)} ceilingM={h} real={realLights.has(item.id)} onGrab={edit?.enabled?e=>{if(e.pointerType==='mouse'&&e.button!==0)return;if(selIds.has(item.id)&&edit.mode==='move'){e.stopPropagation();api.current?.begin(e,item)}}:undefined} onPick={edit?.enabled?e=>{if(e.delta>6)return;e.stopPropagation();edit.onPickItem(item.id)}:undefined}/>)}
+      {placement&&<Placement3D placement={placement} project={project} furniture={furniture} ceilingM={h} render={it=><SceneFurniture item={it} roomWidth={W} roomDepth={D} ceilingM={h}/>}/>}
       <CameraRig view={mode} w={w} d={d} h={h} resetKey={resetKey} front={front} roomId={project.id} blockers={blockers}/>
       <OrbitControls makeDefault enableDamping dampingFactor={.09} rotateSpeed={mode==='inside'?.45:.75} zoomSpeed={.9} panSpeed={.85} screenSpacePanning enablePan={mode!=='inside'} enableZoom={mode!=='inside'}/>
     </Canvas>

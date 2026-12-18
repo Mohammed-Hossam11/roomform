@@ -77,6 +77,10 @@ keep the two files in sync.
   tour copy lives in `TOUR_STEPS`, completion flag `roomform-onboarding`),
   `wardrobe.ts` (Luxury Modular L-Shaped Wardrobe: grouped corner + Side A/B
   sections, `relayoutLux` reconnects them),
+  `library.ts` (furniture presets: add one line per item; `extra.model` picks the 3D recipe in
+  `Models3D.tsx`, `extra.top` is the surface height other items can rest on),
+  `placement.ts` + `Placement3D.tsx` (3D drag-and-drop / "Place in 3D": one pure resolver decides
+  floor / tabletop / wall / ceiling placement and validity, the hologram preview shows exactly that),
   `style.css` (desktop styles first, then the `@media (max-width:820px)` mobile
   section at the end).
 

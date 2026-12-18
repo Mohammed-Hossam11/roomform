@@ -125,10 +125,24 @@ const SURFACES: Partial<Record<FurnitureKind, FurnitureKind[]>> = {
   vase: ['desk', 'bedside', 'dresser', 'shelf', 'tv-unit', 'rattan-table', 'halo-table', 'outdoor-table'],
   decor: ['desk', 'bedside', 'dresser', 'shelf', 'tv-unit', 'rattan-table', 'halo-table', 'outdoor-table'],
 }
-export const isEligibleSupport = (item: Furniture, support: Furniture) => item.id !== support.id && !!SURFACES[item.kind]?.includes(support.kind)
+/** Height (cm) of the surface an item offers to things resting on it: a bed's mattress, a sofa's seat, otherwise its full height. */
+export const topOf = (f: Furniture) => f.top ?? f.height
+/** Small things (lamps, monitors, plants, cushions) that are meant to stand on top of other furniture. */
+export const restsOnSurfaces = (f: Furniture) => !!SURFACES[f.kind] || f.model === 'cushion' || f.model === 'blanket'
+const SOFT: FurnitureKind[] = ['sofa', 'bed']
+export const isEligibleSupport = (item: Furniture, support: Furniture) => {
+  if (item.id === support.id || support.kind === 'part') return false
+  const list = SURFACES[item.kind]
+  if (!list) return false
+  if (list.includes(support.kind)) return true
+  if (item.kind === 'tv-stand') return false
+  if (support.top !== undefined) return true // any library piece that declares a usable top (coffee table, console, ...)
+  return (item.model === 'cushion' || item.model === 'blanket') && SOFT.includes(support.kind)
+}
 /** The complete rotated object footprint must fit on the usable upper surface. */
 export function canSupport(item: Furniture, support: Furniture): boolean {
-  if (!isEligibleSupport(item, support) || support.height <= 0) return false
+  if (!isEligibleSupport(item, support) || topOf(support) <= 0) return false
+  if (support.model === 'desk-l' && !corners(item).every(p => onLDesk(p, support))) return false
   const a = -support.rotation * Math.PI / 180, c = Math.cos(a), s = Math.sin(a)
   const margin = 1.5
   return corners(item).every(p => {
@@ -139,9 +153,15 @@ export function canSupport(item: Furniture, support: Furniture): boolean {
       : Math.abs(x) <= support.width / 2 - margin && Math.abs(y) <= support.depth / 2 - margin
   })
 }
+/** An L-shaped desk only has a top along its back and left arms; the corner notch is empty floor. */
+function onLDesk(p: { x: number; y: number }, desk: Furniture) {
+  const a = -desk.rotation * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), dx = p.x - desk.x, dy = p.y - desk.y
+  const x = dx * c - dy * s, y = dx * s + dy * c, arm = Math.min(60, desk.depth / 2, desk.width / 2)
+  return !(x > -desk.width / 2 + arm - 1 && y > -desk.depth / 2 + arm - 1)
+}
 export function findSupport(item: Furniture, furniture: Furniture[]): Furniture | undefined {
   return furniture.filter(other => canSupport(item.kind === 'tv-stand' && item.supportId !== other.id ? { ...item, rotation: other.rotation + 180 } : item, other))
-    .sort((a, b) => b.height - a.height || Math.hypot(item.x - a.x, item.y - a.y) - Math.hypot(item.x - b.x, item.y - b.y))[0]
+    .sort((a, b) => topOf(b) - topOf(a) || Math.hypot(item.x - a.x, item.y - a.y) - Math.hypot(item.x - b.x, item.y - b.y))[0]
 }
 /** Keep children in the same local position when their supporting item moves. */
 export function followSupport(child: Furniture, before: Furniture, after: Furniture): Furniture {

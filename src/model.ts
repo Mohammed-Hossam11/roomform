@@ -1,4 +1,5 @@
-import { canSupport, clampInside, findSupport, fitOpenings, interior } from './geometry.ts'
+import { canSupport, clampInside, findSupport, fitOpenings, interior, topOf } from './geometry.ts'
+import { PRESETS } from './library.ts'
 import { buildHaven, clampGroup, HAVEN, type Fabric, type HavenInfo } from './sofa.ts'
 import type { MirrorKind } from './parts.ts'
 import { clone, uid } from './compat.ts'
@@ -55,6 +56,10 @@ export type Furniture = {
   part?: PartInfo
   /** Height of the part's bottom edge above the floor (cm). */
   lift?: number
+  /** Library recipe that draws this item in 3D (see Models3D.tsx). Optional; items without it use their kind's built-in model. */
+  model?: string
+  /** Height (cm) of the surface other things can rest on, when it differs from `height` (mattress, seat). */
+  top?: number
   /** Fan / light settings. */
   fx?: FixtureInfo
   /** Wall graphics: text drawn on them, e.g. "MOHAMED|9" on a jersey. */
@@ -92,8 +97,8 @@ export function mirrorDepth(mount: MirrorMount, height: number) { return mount =
 export const woodFinishes: Record<string, string> = { Oak: '#c49a6c', Mahogany: '#7a3b26' }
 export const lugoFabrics: Record<LugoFabric, string> = { boucle: 'Bouclé', textured: 'Textured', tweed: 'Tweed' }
 export const lugoColors: Record<string, string> = { 'Off-white': '#ece7dc', Beige: '#d8c6aa', Grey: '#a8a6a1', Terracotta: '#b5654a' }
-export type Category = 'Ceiling Fans' | 'Lights & Spotlights' | 'Beds' | 'Wardrobes & Storage' | 'Desks & Office' | 'Sofas & Seating' | 'Tables' | 'TV Units' | 'Mirrors' | 'Rugs & Carpets' | 'Decor' | 'Outdoor Furniture' | 'Custom Furniture'
-export const CATEGORIES: Category[] = ['Ceiling Fans', 'Lights & Spotlights', 'Beds', 'Wardrobes & Storage', 'Desks & Office', 'Sofas & Seating', 'Tables', 'TV Units', 'Mirrors', 'Rugs & Carpets', 'Decor', 'Outdoor Furniture', 'Custom Furniture']
+export type Category = 'Ceiling Fans' | 'Lights & Spotlights' | 'Beds & Bedroom' | 'Wardrobes & Storage' | 'Desks & Gaming' | 'Sofas & Seating' | 'Tables' | 'TV Units' | 'Electronics' | 'Mirrors' | 'Rugs & Carpets' | 'Decorations' | 'Garden & Outdoor' | 'Custom Furniture'
+export const CATEGORIES: Category[] = ['Beds & Bedroom', 'Wardrobes & Storage', 'Desks & Gaming', 'Electronics', 'Sofas & Seating', 'Tables', 'TV Units', 'Decorations', 'Mirrors', 'Rugs & Carpets', 'Ceiling Fans', 'Lights & Spotlights', 'Garden & Outdoor', 'Custom Furniture']
 /** A design (layout): furniture + appearance. Shares its room's geometry. */
 export type Layout = { id: string; name: string; furniture: Furniture[]; appearance: Appearance; updatedAt?: number }
 /** Openings are positioned along a wall. `start` is measured from the wall's
@@ -147,21 +152,21 @@ export { uid }
 export const palette: Record<Material, string> = {
   'light-wood': '#cfae83', walnut: '#8b664e', white: '#e8e6e0', grey: '#a6a7a4', black:'#353a3b',
 }
-export type CatalogItem = { kind: FurnitureKind; name: string; width: number; depth: number; height: number; color: string; material: Material; accent?: string; outdoor?: boolean; category: Category; brand?: string; extra?: Partial<Furniture> }
-export const catalog: CatalogItem[] = [
-  { kind: 'bed', name: 'Bed', width: 160, depth: 200, height: 55, color: '#d4b795', material: 'light-wood', category: 'Beds' },
+export type CatalogItem = { /** Unique library id; omitted for the original one-per-kind entries. */ id?: string; kind: FurnitureKind; name: string; width: number; depth: number; height: number; color: string; material: Material; accent?: string; outdoor?: boolean; category: Category; brand?: string; extra?: Partial<Furniture> }
+const BASE_CATALOG: CatalogItem[] = [
+  { kind: 'bed', name: 'Bed', width: 160, depth: 200, height: 55, color: '#d4b795', material: 'light-wood', category: 'Beds & Bedroom' },
   { kind: 'wardrobe', name: 'Wardrobe', width: 200, depth: 60, height: 230, color: '#b9a18a', material: 'light-wood', category: 'Wardrobes & Storage' },
   { kind: 'wardrobe-l', name: 'L-Shaped Wardrobe', width: 200, depth: 200, height: 240, color: '#e8dfcf', accent: '#9a7552', material: 'light-wood', category: 'Wardrobes & Storage', extra: { armDepth: 60 } },
   { kind: 'wardrobe-lux', name: 'Luxury Modular L-Shaped Wardrobe', width: 300, depth: 260, height: 240, color: '#e4dbcd', accent: '#5e4433', material: 'light-wood', category: 'Wardrobes & Storage' },
   { kind: 'wardrobe-l-mirror', name: 'L-Shaped Wardrobe with Mirror', width: 200, depth: 200, height: 240, color: '#e8dfcf', accent: '#9a7552', material: 'light-wood', category: 'Wardrobes & Storage', extra: { armDepth: 60 } },
-  { kind: 'desk', name: 'Desk', width: 120, depth: 60, height: 75, color: '#b48b68', material: 'walnut', category: 'Desks & Office' },
+  { kind: 'desk', name: 'Desk', width: 120, depth: 60, height: 75, color: '#b48b68', material: 'walnut', category: 'Desks & Gaming' },
   { kind: 'bedside', name: 'Bedside table', width: 45, depth: 40, height: 55, color: '#d6b68e', material: 'light-wood', category: 'Tables' },
   { kind: 'dresser', name: 'Dresser', width: 100, depth: 45, height: 85, color: '#c5aa8d', material: 'light-wood', category: 'Wardrobes & Storage' },
   { kind: 'sofa', name: 'Sofa', width: 150, depth: 75, height: 85, color: '#a9aaa1', material: 'grey', category: 'Sofas & Seating' },
   { kind: 'haven', name: 'Cloud Haven L-Sofa', width: HAVEN.width, depth: HAVEN.depth, height: HAVEN.height, color: '#d6c8b3', material: 'grey', category: 'Sofas & Seating', brand: 'Ariika' },
   { kind: 'shelf', name: 'Shelving', width: 90, depth: 35, height: 190, color: '#bd9a70', material: 'light-wood', category: 'Wardrobes & Storage' },
   { kind: 'chair', name: 'Chair', width: 50, depth: 50, height: 85, color: '#a4a8a3', material: 'grey', category: 'Sofas & Seating' },
-  { kind: 'gaming', name: 'Gaming chair', width: 70, depth: 70, height: 120, color: '#25272c', accent: '#c63b3b', material: 'black', category: 'Desks & Office' },
+  { kind: 'gaming', name: 'Gaming chair', width: 70, depth: 70, height: 120, color: '#25272c', accent: '#c63b3b', material: 'black', category: 'Desks & Gaming' },
   { kind: 'shoe', name: 'Shoe organizer', width: 80, depth: 35, height: 110, color: '#e8e6e0', material: 'white', category: 'Wardrobes & Storage' },
   { kind: 'rug', name: 'Carpet / Rug', width: 200, depth: 160, height: 1, color: '#d8c7af', material: 'light-wood', category: 'Rugs & Carpets' },
   { kind: 'custom', name: 'Custom furniture', width: 80, depth: 60, height: 75, color: '#b8a7a0', material: 'grey', category: 'Custom Furniture' },
@@ -175,9 +180,9 @@ export const catalog: CatalogItem[] = [
   { kind: 'mirror-floor', name: 'Leaning floor mirror', width: 75, depth: 31, height: 180, color: '#b58a5c', material: 'light-wood', category: 'Mirrors', extra: { mount: 'lean' } },
   { kind: 'tv-unit', name: 'Ariika Japanese TV Unit', width: 180, depth: 40, height: 50, color: '#c49a6c', accent: '#d8bd8c', material: 'light-wood', category: 'TV Units', brand: 'Ariika' },
   { kind: 'tv-stand', name: 'TV with Stand', width: 145, depth: 32, height: 111, color: '#202428', material: 'black', category: 'TV Units', extra: { screenHeight: 84, standHeight: 27, screenInches: 65 } },
-  { kind: 'monitor', name: 'Desk Monitor', width: 55, depth: 18, height: 42, color: '#252c32', material: 'black', category: 'Desks & Office' },
-  { kind: 'vase', name: 'Decorative Vase', width: 18, depth: 18, height: 32, color: '#d7c5af', material: 'light-wood', category: 'Decor' },
-  { kind: 'decor', name: 'Decorative Object', width: 20, depth: 16, height: 18, color: '#b5bbae', material: 'grey', category: 'Decor' },
+  { kind: 'monitor', name: 'Desk Monitor', width: 55, depth: 18, height: 42, color: '#252c32', material: 'black', category: 'Desks & Gaming' },
+  { kind: 'vase', name: 'Decorative Vase', width: 18, depth: 18, height: 32, color: '#d7c5af', material: 'light-wood', category: 'Decorations' },
+  { kind: 'decor', name: 'Decorative Object', width: 20, depth: 16, height: 18, color: '#b5bbae', material: 'grey', category: 'Decorations' },
   { kind: 'rattan-table', name: 'Ariika Rattan Middle Table', width: 120, depth: 60, height: 42, color: '#c49a6c', accent: '#d8bd8c', material: 'light-wood', category: 'Tables', brand: 'Ariika' },
   { kind: 'lugo-chair', name: 'Ariika Lugo Chair', width: 60, depth: 68, height: 75, color: '#ece7dc', accent: '#d2b089', material: 'light-wood', category: 'Sofas & Seating', brand: 'Ariika', extra: { fabric: 'boucle' } },
   { kind: 'halo-table', name: 'Ariika Halo Side Table', width: 40, depth: 40, height: 51, color: '#d2b089', material: 'light-wood', category: 'Tables', brand: 'Ariika' },
@@ -193,19 +198,24 @@ export const catalog: CatalogItem[] = [
   { kind: 'light-strip', name: 'LED Strip Light', width: 150, depth: 3, height: 1.5, color: '#f2efe8', material: 'white', category: 'Lights & Spotlights', extra: { fx: fixtureDefaults('light-strip') } },
   { kind: 'light-pendant', name: 'Decorative Ceiling Light', width: 40, depth: 40, height: 28, color: '#b08d3f', material: 'grey', category: 'Lights & Spotlights', extra: { fx: fixtureDefaults('light-pendant') } },
   { kind: 'part', name: 'Cabinet Part (box)', width: 60, depth: 40, height: 100, color: '#c98a3c', material: 'walnut', category: 'Custom Furniture', extra: { part: { role: 'carcass' }, lift: 0 } },
-  { kind: 'art-pitch', name: 'Football Pitch Wall Graphic', width: 78, depth: 1, height: 190, color: '#2f7d3c', accent: '#f4f1e8', material: 'grey', category: 'Decor', extra: { mount: 'wall', elevation: 62 } },
-  { kind: 'art-jersey', name: 'Football Jersey Outline', width: 66, depth: 1, height: 74, color: '#3f5772', accent: '#f4f1e8', material: 'grey', category: 'Decor', extra: { mount: 'wall', elevation: 130 } },
-  { kind: 'art-dartboard', name: 'Dartboard', width: 45, depth: 3, height: 45, color: '#222', accent: '#c0392b', material: 'black', category: 'Decor', extra: { mount: 'wall', elevation: 150 } },
-  { kind: 'outdoor-sofa', name: 'Outdoor sofa', width: 190, depth: 80, height: 75, color: '#8a7a68', accent: '#e6e1d6', material: 'walnut', outdoor: true, category: 'Outdoor Furniture' },
-  { kind: 'garden-chair', name: 'Garden chair', width: 60, depth: 62, height: 85, color: '#8a7a68', accent: '#e6e1d6', material: 'walnut', outdoor: true, category: 'Outdoor Furniture' },
-  { kind: 'outdoor-table', name: 'Outdoor table', width: 160, depth: 90, height: 74, color: '#9c7a58', material: 'light-wood', outdoor: true, category: 'Outdoor Furniture' },
-  { kind: 'lounger', name: 'Sun lounger', width: 70, depth: 195, height: 35, color: '#e9e5dc', accent: '#9c7a58', material: 'white', outdoor: true, category: 'Outdoor Furniture' },
-  { kind: 'planter', name: 'Plant / Planter', width: 50, depth: 50, height: 110, color: '#6b8a4a', accent: '#8c8279', material: 'grey', outdoor: true, category: 'Outdoor Furniture' },
+  { kind: 'art-pitch', name: 'Football Pitch Wall Graphic', width: 78, depth: 1, height: 190, color: '#2f7d3c', accent: '#f4f1e8', material: 'grey', category: 'Decorations', extra: { mount: 'wall', elevation: 62 } },
+  { kind: 'art-jersey', name: 'Football Jersey Outline', width: 66, depth: 1, height: 74, color: '#3f5772', accent: '#f4f1e8', material: 'grey', category: 'Decorations', extra: { mount: 'wall', elevation: 130 } },
+  { kind: 'art-dartboard', name: 'Dartboard', width: 45, depth: 3, height: 45, color: '#222', accent: '#c0392b', material: 'black', category: 'Decorations', extra: { mount: 'wall', elevation: 150 } },
+  { kind: 'outdoor-sofa', name: 'Outdoor sofa', width: 190, depth: 80, height: 75, color: '#8a7a68', accent: '#e6e1d6', material: 'walnut', outdoor: true, category: 'Garden & Outdoor' },
+  { kind: 'garden-chair', name: 'Garden chair', width: 60, depth: 62, height: 85, color: '#8a7a68', accent: '#e6e1d6', material: 'walnut', outdoor: true, category: 'Garden & Outdoor' },
+  { kind: 'outdoor-table', name: 'Outdoor table', width: 160, depth: 90, height: 74, color: '#9c7a58', material: 'light-wood', outdoor: true, category: 'Garden & Outdoor' },
+  { kind: 'lounger', name: 'Sun lounger', width: 70, depth: 195, height: 35, color: '#e9e5dc', accent: '#9c7a58', material: 'white', outdoor: true, category: 'Garden & Outdoor' },
+  { kind: 'planter', name: 'Plant / Planter', width: 50, depth: 50, height: 110, color: '#6b8a4a', accent: '#8c8279', material: 'grey', outdoor: true, category: 'Garden & Outdoor' },
 ]
+/** The built-in catalog plus the library presets (library.ts). Presets share kinds; `id` tells them apart. */
+export const catalog: CatalogItem[] = [...BASE_CATALOG, ...PRESETS]
+export const presetKey = (c: { id?: string; kind: string }) => c.id ?? c.kind
+/** The catalog entry for a kind, or the specific preset when an id is given. */
+export const catalogEntry = (kind: FurnitureKind, id?: string) => (id ? catalog.find(c => c.id === id) : undefined) ?? catalog.find(c => c.kind === kind && !c.id) ?? catalog.find(c => c.kind === kind) ?? catalog.find(c => c.kind === 'custom')!
 export const isOutdoorKind = (k: FurnitureKind) => OUTDOOR_KINDS.includes(k)
-export function newFurniture(kind: FurnitureKind, x: number, y: number): Furniture {
-  const item = catalog.find(c => c.kind === kind) ?? catalog.find(c=>c.kind==='custom')!
-  const { outdoor: _o, category: _c, brand: _b, extra, ...rest } = item; void _o; void _c; void _b
+export function newFurniture(kind: FurnitureKind, x: number, y: number, presetId?: string): Furniture {
+  const item = catalogEntry(kind, presetId)
+  const { id: _i, outdoor: _o, category: _c, brand: _b, extra, ...rest } = item; void _i; void _o; void _c; void _b
   const f: Furniture = { ...rest, ...extra, id: uid(), x, y, rotation: 0, ...(kind==='rug'?{rugShape:'rectangle' as const}:{}) }
   if (isMirrorKind(kind)) { f.elevation = mirrorSpecs[kind].elevation; f.frameless = extra?.frameless ?? false }
   return f
@@ -346,7 +356,7 @@ export function normalizeProject(input:unknown,strict=false):Project {
       }
       const kind:FurnitureKind=catalog.some(c=>c.kind===raw.kind)?raw.kind:'custom'
       const accentKinds:FurnitureKind[]=['gaming',...OUTDOOR_KINDS,'tv-unit','rattan-table','lugo-chair','wardrobe-l','wardrobe-l-mirror','wardrobe-lux']
-      let item:Furniture={...raw,id:typeof raw.id==='string'?raw.id:uid(),kind,name:typeof raw.name==='string'?raw.name:'Furniture',color:validColor(raw.color,'#b8a7a0'),material:palette[raw.material as Material]?raw.material:'grey',height:Number.isFinite(raw.height)&&raw.height>0?raw.height:75,rugShape:kind==='rug'?(raw.rugShape==='circle'?'circle':'rectangle'):undefined,accent:accentKinds.includes(kind)?validColor(raw.accent,catalog.find(c=>c.kind===kind)?.accent??'#3d4046'):undefined,...(kind==='haven'?{hv:{type:raw.hv?.type==='chaise'?'chaise':'seat',armL:!!raw.hv?.armL,armR:!!raw.hv?.armR,back:Number.isFinite(raw.hv?.back)?raw.hv.back:HAVEN.back,arm:Number.isFinite(raw.hv?.arm)?raw.hv.arm:HAVEN.arm},groupId:typeof raw.groupId==='string'?raw.groupId:undefined,grouped:!!raw.grouped,fabric:raw.fabric==='tweed'?'tweed':'flatweave'}:{hv:undefined,groupId:typeof raw.groupId==='string'?raw.groupId:undefined,grouped:typeof raw.groupId==='string'?!!raw.grouped:undefined,fabric:kind==='lugo-chair'?raw.fabric:undefined})}
+      let item:Furniture={...raw,id:typeof raw.id==='string'?raw.id:uid(),kind,name:typeof raw.name==='string'?raw.name:'Furniture',color:validColor(raw.color,'#b8a7a0'),material:palette[raw.material as Material]?raw.material:'grey',height:Number.isFinite(raw.height)&&raw.height>0?raw.height:75,rugShape:kind==='rug'?(raw.rugShape==='circle'?'circle':'rectangle'):undefined,model:typeof raw.model==='string'?raw.model:undefined,top:Number.isFinite(raw.top)?raw.top:undefined,accent:accentKinds.includes(kind)||typeof raw.model==='string'?validColor(raw.accent,catalog.find(c=>c.kind===kind)?.accent??'#3d4046'):undefined,...(kind==='haven'?{hv:{type:raw.hv?.type==='chaise'?'chaise':'seat',armL:!!raw.hv?.armL,armR:!!raw.hv?.armR,back:Number.isFinite(raw.hv?.back)?raw.hv.back:HAVEN.back,arm:Number.isFinite(raw.hv?.arm)?raw.hv.arm:HAVEN.arm},groupId:typeof raw.groupId==='string'?raw.groupId:undefined,grouped:!!raw.grouped,fabric:raw.fabric==='tweed'?'tweed':'flatweave'}:{hv:undefined,groupId:typeof raw.groupId==='string'?raw.groupId:undefined,grouped:typeof raw.groupId==='string'?!!raw.grouped:undefined,fabric:kind==='lugo-chair'?raw.fabric:undefined})}
       if(item.kind==='rug'&&item.rugShape==='circle') item={...item,width:Math.min(item.width,item.depth),depth:Math.min(item.width,item.depth)}
       if(isMirrorKind(item.kind)){
         const sp=mirrorSpecs[item.kind], mount:MirrorMount=sp.mounts.includes(raw.mount)?raw.mount:sp.mounts[0]
@@ -383,7 +393,7 @@ export function normalizeProject(input:unknown,strict=false):Project {
     for (const item of furniture) {
       const old = furniture.find(other => other.id === item.supportId)
       const support = old && canSupport(item, old) ? old : findSupport(item, furniture)
-      item.supportId = support && support.height + item.height <= project.room.ceiling ? support.id : undefined
+      item.supportId = support && topOf(support) + item.height <= project.room.ceiling ? support.id : undefined
       if (item.supportId && item.kind === 'tv-stand' && !old) item.rotation = support!.rotation + 180
     }
     project.layouts.push({id:typeof layout.id==='string'?layout.id:uid(),name:typeof layout.name==='string'?layout.name:'Design',furniture,appearance,updatedAt:num(layout.updatedAt,project.updatedAt)})

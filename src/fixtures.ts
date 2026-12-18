@@ -4,7 +4,7 @@
  */
 export const FAN_KINDS = ['fan-classic', 'fan-minimal', 'fan-five', 'fan-lowprofile', 'fan-led'] as const
 export const LIGHT_KINDS = ['light-downlight', 'light-surface', 'light-spot', 'light-track', 'light-strip', 'light-pendant'] as const
-export const ART_KINDS = ['art-pitch', 'art-jersey', 'art-dartboard'] as const
+export const ART_KINDS = ['art-pitch', 'art-jersey', 'art-dartboard', 'art-frame', 'art-canvas', 'art-clock', 'art-panel', 'art-sconce', 'art-shelf', 'art-tv', 'art-curtain', 'art-blind'] as const
 export type FanKind = typeof FAN_KINDS[number]
 export type LightKind = typeof LIGHT_KINDS[number]
 export type ArtKind = typeof ART_KINDS[number]
