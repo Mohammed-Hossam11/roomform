@@ -25,6 +25,8 @@ export type PartInfo = {
   section?: string
   /** Door handle: arc (silver curved), none. */
   handle?: 'arc' | 'none'
+  /** Which side of a door the handle sits on. */
+  side?: 'l' | 'r'
   /** Colour of the wooden frame around a door. */
   frame?: string
   clutter?: 'books' | 'bottles' | 'boxes' | 'papers' | 'shoes'

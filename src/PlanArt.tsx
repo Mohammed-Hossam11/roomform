@@ -4,6 +4,8 @@ import { doorGeometry, exterior, isLShape, lArm, lOutline, wallFrame, wallInset,
 import { deskAccessories, lWardrobeLayout, mirrorOutline, type MirrorKind } from './parts'
 import { hvOf } from './sofa'
 import { isLux, luxCornerOutline, luxMirror, luxOf, luxRunLayout } from './wardrobe'
+import { FixtureArt, PartArt, WallArtPlan } from './PlanFixtures'
+import { isArtKind, isCeilingKind } from './fixtures'
 import { floorDataUrl, GROUND_CM, groundDataUrl, TILE_CM } from './textures'
 
 export function tint(hex: string, factor: number) {
@@ -76,6 +78,7 @@ export function RoomShell({ project, appearance, showGrid, showMeasurements, k =
         <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={appearance.walls[wall]} strokeWidth={T} />
         <line x1={i1.x} y1={i1.y} x2={i2.x} y2={i2.y} stroke="#46534b" strokeOpacity=".55" strokeWidth={1} />
         <line x1={o1.x} y1={o1.y} x2={o2.x} y2={o2.y} stroke="#46534b" strokeOpacity=".55" strokeWidth={1} />
+        {appearance.finish?.[wall] && appearance.finish[wall]!.kind !== 'paint' && (() => { const f = appearance.finish![wall]!, s = f.stripe ?? 20, q1 = wallPoint(wall, project, a2, I * .45), q2 = wallPoint(wall, project, b2, I * .45); return <line x1={q1.x} y1={q1.y} x2={q2.x} y2={q2.y} stroke={f.color2 ?? '#efe9dc'} strokeWidth={T * .55} strokeDasharray={f.kind === 'stripes' ? `${s / 2} ${s / 2}` : f.kind === 'wood' ? `${s} 2` : '3 3'} /> })()}
         {a0 > 0 && <line x1={o1.x} y1={o1.y} x2={i1.x} y2={i1.y} stroke="#46534b" strokeOpacity=".55" strokeWidth={1} />}
         {b0 < L && <line x1={o2.x} y1={o2.y} x2={i2.x} y2={i2.y} stroke="#46534b" strokeOpacity=".55" strokeWidth={1} />}
       </g>)
@@ -216,6 +219,9 @@ function LuxPlan({ item, invalid }: { item: Furniture; invalid: boolean }) {
 }
 
 export function FurnitureArt({ item, invalid = false, prefix = 'p' }: { item: Furniture; invalid?: boolean; prefix?: string }) {
+  if (isCeilingKind(item.kind)) return <g transform={`translate(${item.x} ${item.y}) rotate(${item.rotation})`}><FixtureArt item={item} invalid={invalid} /></g>
+  if (item.kind === 'part') return <g transform={`translate(${item.x} ${item.y}) rotate(${item.rotation})`}><PartArt item={item} invalid={invalid} /></g>
+  if (isArtKind(item.kind)) return <g transform={`translate(${item.x} ${item.y}) rotate(${item.rotation})`}><WallArtPlan item={item} invalid={invalid} /></g>
   if (isLux(item)) return <LuxPlan item={item} invalid={invalid} />
   if (isLShape(item)) return <LWardrobePlan item={item} invalid={invalid} />
   const { width: w, depth: d } = item
@@ -234,11 +240,14 @@ export function FurnitureArt({ item, invalid = false, prefix = 'p' }: { item: Fu
       </g>
     }
     case 'bed': detail = <>
-      <rect x={-w/2+6} y={-d/2+6} width={w-12} height={d-12} rx="5" fill="#f6f2eb" stroke="#c9beb1" strokeWidth=".8" />
-      <rect x={-w/2+6} y={-d/2+d*.34} width={w-12} height={d*.66-6} rx="4" fill="#e3dbd0" />
+      <rect x={-w/2+6} y={-d/2+6} width={w-12} height={d-12} rx="5" fill={item.bedding?.sheet ?? '#f6f2eb'} stroke="#c9beb1" strokeWidth=".8" />
+      <rect x={-w/2+6} y={-d/2+d*.34} width={w-12} height={d*.66-6} rx="4" fill={item.bedding?.blanket ?? '#e3dbd0'} />
+      {item.bedding?.throw && <rect x={-w/2+6} y={-d/2+d*.34} width={w-12} height={d*.2} rx="3" fill={item.bedding.throw} />}
       <path d={`M ${-w/2+6} ${-d/2+d*.34} h ${w-12}`} stroke="#cfc4b6" strokeWidth="1" />
-      <rect x={-w/2+13} y={-d/2+13} width={(w-34)/2} height={Math.min(30,d*.17)} rx="6" fill="#fffdf9" stroke="#ddd4c8" strokeWidth=".7" />
-      <rect x={4} y={-d/2+13} width={(w-34)/2} height={Math.min(30,d*.17)} rx="6" fill="#fffdf9" stroke="#ddd4c8" strokeWidth=".7" />
+      {w>=130?<>
+        <rect x={-w/2+13} y={-d/2+13} width={(w-34)/2} height={Math.min(30,d*.17)} rx="6" fill={item.bedding?.pillow ?? '#fffdf9'} stroke="#ddd4c8" strokeWidth=".7" />
+        <rect x={4} y={-d/2+13} width={(w-34)/2} height={Math.min(30,d*.17)} rx="6" fill={item.bedding?.pillow ?? '#fffdf9'} stroke="#ddd4c8" strokeWidth=".7" /></>
+      :<rect x={-w/2+12} y={-d/2+12} width={w-24} height={Math.min(30,d*.17)} rx="6" fill={item.bedding?.pillow ?? '#fffdf9'} stroke="#ddd4c8" strokeWidth=".7" />}
     </>; break
     case 'wardrobe': detail = <>
       <line x1="0" y1={-d/2+3} x2="0" y2={d/2-3} stroke="#5d5045" strokeOpacity=".55" strokeWidth="1" />
@@ -408,7 +417,7 @@ export function FurnitureArt({ item, invalid = false, prefix = 'p' }: { item: Fu
 /** Upright, size-aware name label drawn at the item's center. */
 export function FurnitureLabel({ item, k = 1 }: { item: Furniture; k?: number }) {
   if (isLux(item)) { if (luxOf(item).part === 'corner') return null; item = { ...item, name: `Wardrobe · Side ${luxOf(item).side ?? 'A'}` } }
-  if (item.kind === 'rug' || item.kind === 'haven' || item.supportId || item.kind === 'monitor' || item.kind === 'vase' || item.kind === 'decor' || isMirrorKind(item.kind)) return null
+  if (isCeilingKind(item.kind) || isArtKind(item.kind) || item.kind === 'part' || item.kind === 'rug' || item.kind === 'haven' || item.supportId || item.kind === 'monitor' || item.kind === 'vase' || item.kind === 'decor' || isMirrorKind(item.kind)) return null
   const rot = ((item.rotation % 180) + 180) % 180
   const avail = rot < 10 || rot > 170 ? item.width : Math.abs(rot - 90) < 10 ? item.depth : Math.min(item.width, item.depth)
   const size = Math.min(12 * k, (avail - 6) / (item.name.length * .56))

@@ -188,10 +188,12 @@ export function nextWall(f: Furniture, project: RoomLike): WallName | null {
   for (let k = 1; k <= 4; k++) { const w = WALL_ORDER[(i + k) % 4]; if (solid.includes(w)) return w }
   return null
 }
+/** Items stacked at different heights (a cabinet over a bed) do not collide. */
+const verticalOverlap = (a: Furniture, b: Furniture) => (a.lift ?? 0) < (b.lift ?? 0) + b.height && (b.lift ?? 0) < (a.lift ?? 0) + a.height
 export function collides(f: Furniture, all: Furniture[], gap = 0) {
   // A 0.5 cm tolerance lets snapped sections and furniture sit flush without warnings.
   // Pieces of one unit (wardrobe doors, shelves, ...) are meant to touch and overlap.
-  return isSolid(f) && all.some(o => o.id !== f.id && isSolid(o) && !(f.groupId && f.groupId === o.groupId) && f.supportId !== o.id && o.supportId !== f.id && overlaps(f, o, gap - .5))
+  return isSolid(f) && all.some(o => o.id !== f.id && isSolid(o) && !(f.groupId && f.groupId === o.groupId) && verticalOverlap(f, o) && f.supportId !== o.id && o.supportId !== f.id && overlaps(f, o, gap - .5))
 }
 
 /** Hinge, closed-leaf direction and swing side of a door, in room coordinates. */
@@ -253,7 +255,7 @@ export function warnings(f: Furniture, all: Furniture[], project: Project): stri
   if (collides(f, all)) result.push('Overlaps another furniture item')
   const blocked = doorBlocked(f, project)
   if (blocked) result.push('Blocks the door swing or entry clearance')
-  else if (!isOutdoorItem(f)) {
+  else if (!isOutdoorItem(f) && f.kind !== 'part') {
     const samples = edgeSamples(f)
     if (project.doors.some(door => samples.map(p => toWall(door.wall, project, p)).some(w => w.along > door.start - 30 && w.along < door.start + door.width + 30 && w.inward > 0 && w.inward < 130))) result.push('Narrows the entry circulation area')
   }

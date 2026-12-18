@@ -11,6 +11,7 @@ import { OnboardingTour, SPLASH_THIS_LOAD, WelcomeInvite, WelcomeSplash, readOnb
 import { activeLayout, activeRoom, catalog, CATEGORIES, frameColors, isMirrorKind, lugoColors, lugoFabrics, mirrorDepth, mirrorSpecs, woodFinishes, type LugoFabric, type MirrorMount, createRoom, defaultAppearance, floorPresets, freshCopy, gamingPresets, isOutdoorKind, loadStudio, newFurniture, normalizeProject, normalizeStudio, palette, ROOM_LIMITS, rugColors, saveStudio, uid, wallPresets, type FloorMaterial, type Furniture, type FurnitureKind, type Material, type Project, type RoomType, type Studio, type WallName, type WallType } from './model'
 import { canSupport, clampInside, doorBlocked, isLShape, lArm, findSupport, followSupport, isEligibleSupport, mountNearest, mountOnWall, nextWall, wallFrame, fitOpenings, inside, isSolid, openingIssues, overlaps, placeNear, resizeRoom, warnings } from './geometry'
 import { generateIdeas } from './generator'
+import { ACTUAL_BEDROOM_ID, buildActualBedroom } from './template'
 import { export2D, export3D, exportRoomJson, exportStudioJson } from './export'
 import { defaultExportPrefs, ExportDialog, type ExportPrefs } from './ExportDialog'
 import type { MeasureMode } from './measure'
@@ -416,6 +417,14 @@ export default function App() {
     setStudio(s=>({...s,rooms:isNew?[room]:[...s.rooms,room],activeRoomId:room.id,updatedAt:Date.now()}))
     setIsNew(false);setHome(false);setRoomsOpen(false);setView('2d');setNotice(`Created “${name}”. Your other rooms are unchanged.`);return null
   }
+  /** One-click template: adds the real bedroom once; a second click just opens it. */
+  const addActualBedroom=()=>{
+    const existing=studio.rooms.find(r=>r.templateId===ACTUAL_BEDROOM_ID)
+    if(existing&&!isNew){openRoom(existing.id);setNotice('“My Actual Bedroom — Original” is already in My Spaces — opened it.');return}
+    const room=buildActualBedroom()
+    setStudio(s=>({...s,rooms:isNew?[room]:[...s.rooms,room],activeRoomId:room.id,updatedAt:Date.now()}))
+    setIsNew(false);setHome(false);setRoomsOpen(false);setView('2d');setNotice('Added “My Actual Bedroom — Original”. Your other rooms and designs are unchanged.','success')
+  }
   const renameRoom=async(id:string)=>{const r=studio.rooms.find(x=>x.id===id);if(!r)return;const name=await dialogs.prompt({title:'Rename Room',message:'Give your room a new name.',label:'Room name',initial:r.name});if(name&&name!==r.name){setStudio(s=>({...s,rooms:s.rooms.map(x=>x.id===id?{...x,name,updatedAt:Date.now()}:x)}));setNotice('Room renamed.','success')}}
   const duplicateRoom=async(id:string)=>{const r=studio.rooms.find(x=>x.id===id);if(!r)return;const name=await dialogs.prompt({title:'Duplicate Room',message:`Copies ${r.name} with all ${r.layouts.length} design${r.layouts.length===1?'':'s'}. The original stays unchanged.`,label:'Name of the copy',initial:`${r.name} copy`,confirmLabel:'Duplicate Room'});if(!name)return;const c=freshCopy(r,name);setStudio(s=>{const i=s.rooms.findIndex(x=>x.id===id);const rooms=[...s.rooms];rooms.splice(i+1,0,c);return {...s,rooms}});setNotice(`Duplicated “${r.name}” with all ${r.layouts.length} designs.`)}
   const deleteRoom=async(id:string)=>{
@@ -580,8 +589,8 @@ export default function App() {
   const floor=layout.appearance.floor, floorKind=floorPresets[floor.material].kind
   const currentWallColor=layout.appearance.walls[wallTarget]
   if(home)return <>
-    <Home rooms={isNew?[]:studio.rooms} activeId={studio.activeRoomId} onContinue={()=>setHome(false)} onCreate={()=>setNewRoomOpen(true)} onOpen={openRoom} onRename={renameRoom} onDuplicate={duplicateRoom} onDelete={deleteRoom} onTour={replayTour}/>
-    {newRoomOpen&&<NewRoomModal onCreate={createNewRoom} onClose={()=>setNewRoomOpen(false)}/>}
+    <Home rooms={isNew?[]:studio.rooms} activeId={studio.activeRoomId} onContinue={()=>setHome(false)} onCreate={()=>setNewRoomOpen(true)} onActual={addActualBedroom} onOpen={openRoom} onRename={renameRoom} onDuplicate={duplicateRoom} onDelete={deleteRoom} onTour={replayTour}/>
+    {newRoomOpen&&<NewRoomModal onCreate={createNewRoom} onClose={()=>setNewRoomOpen(false)} onTemplate={addActualBedroom} templateExists={!isNew&&studio.rooms.some(r=>r.templateId===ACTUAL_BEDROOM_ID)}/>}
     {dialogs.element}
     {toast&&<Toast message={toast.message} tone={toast.tone} onClose={()=>setToast(null)}/>}
     {onboarding}
@@ -811,7 +820,7 @@ export default function App() {
         <div className="modal-actions"><button className="ghost-button" onClick={()=>setRoomConfirm(null)}>Cancel</button><button className="primary-button" onClick={()=>commitRoom(roomConfirm.project,roomConfirm.moved)}>Apply Anyway</button></div></div>
     </Modal>}
     {roomsOpen&&<RoomsPanel rooms={studio.rooms} activeId={project.id} onOpen={openRoom} onRename={renameRoom} onDuplicate={duplicateRoom} onDelete={deleteRoom} onNew={()=>{setRoomsOpen(false);setNewRoomOpen(true)}} onClose={()=>setRoomsOpen(false)}/>}
-    {newRoomOpen&&<NewRoomModal onCreate={createNewRoom} onClose={()=>setNewRoomOpen(false)}/>}
+    {newRoomOpen&&<NewRoomModal onCreate={createNewRoom} onClose={()=>setNewRoomOpen(false)} onTemplate={addActualBedroom} templateExists={!isNew&&studio.rooms.some(r=>r.templateId===ACTUAL_BEDROOM_ID)}/>}
     {wallChange&&<Modal title={`Change the ${wallChange.wall} wall to ${wallChange.type==='open'?'an open side':'glass'}?`} subtitle="Some openings on this wall cannot exist on the new wall type." onClose={()=>setWallChange(null)}>
       <div className="modal-body"><p className="modal-text">{wallChange.type==='open'?'An open side has no wall, so these will be removed:':'A glass wall is already glazed, so these will be removed (doors stay):'}</p><ul className="modal-list">{wallChange.issues.map(n=><li key={n}>{n}</li>)}</ul>
         <div className="modal-actions"><button className="ghost-button" onClick={()=>setWallChange(null)}>Keep current wall</button><button className="primary-button" onClick={confirmWallChange}>Change wall</button></div></div>

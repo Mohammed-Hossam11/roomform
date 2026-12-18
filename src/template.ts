@@ -1,0 +1,136 @@
+/**
+ * "My Actual Bedroom — Original": a recreation of one real bedroom from
+ * photographs and a measured floor plan.
+ *
+ * CONFIRMED (floor plan): 520 × 320 cm; entry door on the top wall, 368 cm from
+ * the left corner, 90 cm wide, opening inwards; a glazed opening and the AC on
+ * the left wall.
+ * PROVISIONAL (estimated from the photos, all editable): ceiling height, the
+ * opening's sill/height/arch, AC height and size, and every furniture size.
+ */
+import { clone } from './compat'
+import { mountOnWall } from './geometry'
+import { fixtureDefaults, type PartRole } from './fixtures'
+import { defaultAppearance, defaultOutdoor, defaultWalls, newDoor, newFurniture, uid, type Furniture, type Layout, type Project, type WallName } from './model'
+
+export const ACTUAL_BEDROOM_ID = 'actual-bedroom-original'
+export const ACTUAL_BEDROOM_NAME = 'My Actual Bedroom — Original'
+export const ACTUAL_DESIGN_NAME = 'Original Room — Photo Recreation'
+
+const NAVY = '#244b6b', HONEY = '#a8662b', DARK = '#2a1d14', TRIM = '#2c5278'
+const WALL = '#3d5873', STRIPE_NAVY = '#41607f', CREAM = '#efe9dc'
+
+export function buildActualBedroom(): Project {
+  const items: Furniture[] = []
+  const project: Project = {
+    version: 3, id: uid(), name: ACTUAL_BEDROOM_NAME, roomType: 'bedroom', updatedAt: Date.now(),
+    room: { width: 520, depth: 320, ceiling: 280 },
+    walls: defaultWalls(),
+    doors: [newDoor({ wall: 'top', start: 368, width: 90, hinge: 'end', swing: 'in', color: '#e9dcb5' })],
+    windows: [{ id: uid(), wall: 'left', start: 141, width: 117, sill: 0, height: 205, arch: 35, grille: true, glassDoor: true, frameColor: '#e9dfc4' }],
+    ac: { wall: 'left', start: 167.5, width: 63, height: 28, mount: 215 },
+    outdoor: defaultOutdoor(), layouts: [], activeLayoutId: '',
+    templateId: ACTUAL_BEDROOM_ID,
+    notes: 'Confirmed from your floor plan: 520 × 320 cm room, entry door 368 cm from the left corner (90 cm wide, opens inwards). Provisional (estimated from photos — please measure): ceiling height 280 cm, the arched opening (sill 0, 205 cm tall, 117 cm wide), AC height and size, and all furniture sizes. Shown as two single beds — check against the real room.',
+  }
+  const group = (): { gid: string; add: (f: Furniture) => Furniture } => { const gid = uid(); return { gid, add: f => { const g = { ...f, groupId: gid, grouped: true, order: items.length }; items.push(g); return g } } }
+  type PO = { section: string; name: string; role: PartRole; x: number; y: number; w: number; d: number; h: number; lift?: number; color?: string; side?: 'l' | 'r'; accent?: string; rotation?: number }
+  const part = (g: ReturnType<typeof group> | null, o: PO) => {
+    const f: Furniture = { ...newFurniture('part', o.x, o.y), name: `${o.section} · ${o.name}`, width: o.w, depth: o.d, height: o.h, lift: o.lift ?? 0, rotation: o.rotation ?? 0,
+      color: o.color ?? HONEY, accent: o.accent ?? HONEY, material: 'walnut', part: { role: o.role, section: o.section, handle: o.role === 'door' ? 'arc' : undefined, side: o.side } }
+    return g ? g.add(f) : (items.push(f), f)
+  }
+
+  // ------------------------------------------------------------------ wardrobe (top wall)
+  {
+    const g = group(), Dw = 60, yb = 4.5, yc = yb + Dw / 2, yDoor = yb + Dw - 1.25, lowerH = 190, upLift = 192, upH = 68
+    const cab = (section: string, x: number, w: number, doors: { n: number; handle: ('l' | 'r')[] }) => {
+      part(g, { section, name: 'Cabinet', role: 'carcass', x, y: yb + (Dw - 2.5) / 2, w, d: Dw - 2.5, h: lowerH })
+      for (let i = 0; i < doors.n; i++) { const dw = w / doors.n; part(g, { section, name: `Door ${i + 1}`, role: 'door', x: x - w / 2 + dw * (i + .5), y: yDoor, w: dw - .6, d: 2.5, h: lowerH - 1.5, lift: .5, color: NAVY, side: doors.handle[i] }) }
+    }
+    cab('Left Cabinet', 36.5, 64, { n: 2, handle: ['r', 'l'] })
+    const hx = 148.5
+    part(g, { section: 'Hanging Section', name: 'Back Panel', role: 'panel', x: hx, y: yb + 1, w: 160, d: 2, h: lowerH, color: DARK })
+    part(g, { section: 'Hanging Section', name: 'Top Shelf', role: 'shelf', x: hx, y: yc, w: 160, d: Dw, h: 2, lift: lowerH })
+    part(g, { section: 'Hanging Section', name: 'Hanging Rod', role: 'rod', x: hx, y: yb + 28, w: 158, d: 2, h: 2, lift: 166, color: '#9a9ca1' })
+    part(g, { section: 'Hanging Section', name: 'Hanging Clothes', role: 'clothes', x: hx, y: yb + 28, w: 150, d: 40, h: 76, lift: 90 })
+    part(g, { section: 'Hanging Section', name: 'Lower Shelf', role: 'shelf', x: hx, y: yc - 1, w: 160, d: Dw - 2, h: 2, lift: 28 })
+    part(g, { section: 'Hanging Section', name: 'Floor Storage', role: 'clutter', x: hx + 6, y: yb + 30, w: 130, d: 40, h: 26 })
+    cab('Right Cabinet 1', 261, 65, { n: 1, handle: ['r'] })
+    cab('Right Cabinet 2', 326, 65, { n: 1, handle: ['l'] })
+    const uw = 354 / 7
+    for (let i = 0; i < 7; i++) {
+      const x = 4.5 + uw * (i + .5), s = `Upper Compartment ${i + 1}`
+      part(g, { section: s, name: 'Cabinet', role: 'carcass', x, y: yb + (Dw - 2.5) / 2, w: uw, d: Dw - 2.5, h: upH, lift: upLift })
+      part(g, { section: s, name: 'Door', role: 'door', x, y: yDoor, w: uw - .6, d: 2.5, h: upH - 1.5, lift: upLift + .5, color: NAVY, side: i % 2 ? 'l' : 'r' })
+    }
+    part(g, { section: 'Top Trim', name: 'Trim', role: 'trim', x: 181.5, y: yb + 31, w: 354, d: 62, h: 3, lift: upLift + upH, color: TRIM })
+  }
+
+  // ---------------------------------------------- bottom wall: shelving towers, beds, desk
+  const yWall = 315.5
+  const tower = (name: string, x0: number, x1: number, doors: number) => {
+    const g = group(), w = x1 - x0, cx = (x0 + x1) / 2, Dt = 55, yc = yWall - Dt / 2
+    part(g, { section: name, name: 'Back Panel', role: 'panel', x: cx, y: yWall - 1, w, d: 2, h: 170, lift: 66, color: DARK })
+    part(g, { section: name, name: 'Left End Panel', role: 'carcass', x: x0 + 1, y: yc, w: 2, d: Dt, h: 172, lift: 66 })
+    part(g, { section: name, name: 'Right End Panel', role: 'carcass', x: x1 - 1, y: yc, w: 2, d: Dt, h: 172, lift: 66 })
+    for (const [i, lift] of [80, 118].entries()) {
+      part(g, { section: name, name: `Open Shelf ${i + 1}`, role: 'shelf', x: cx, y: yWall - 20, w: w - 4, d: 40, h: 2, lift })
+      part(g, { section: name, name: `Shelf ${i + 1} Items`, role: 'clutter', x: cx, y: yWall - 16, w: Math.min(w - 20, 150), d: 24, h: 22, lift: lift + 2 })
+    }
+    part(g, { section: name, name: 'Upper Cabinet', role: 'carcass', x: cx, y: yWall - 24, w: w - 4, d: 46, h: 68, lift: 170 })
+    const dw = (w - 4) / doors
+    for (let i = 0; i < doors; i++) part(g, { section: name, name: `Upper Door ${i + 1}`, role: 'door', x: x0 + 2 + dw * (i + .5), y: yWall - 47.5, w: dw - .6, d: 2.5, h: 66.5, lift: 170.5, color: NAVY, side: i % 2 ? 'l' : 'r' })
+    part(g, { section: name, name: 'Top Items', role: 'clutter', x: cx, y: yWall - 24, w: Math.min(w - 20, 150), d: 30, h: 14, lift: 238 })
+  }
+  tower('West Shelving Unit', 4.5, 125, 2)
+  tower('East Shelving Unit', 335, 515.5, 3)
+  {
+    const g = group()
+    for (let i = 0; i < 4; i++) part(g, { section: 'Plastic Drawers', name: `Drawer ${i + 1}`, role: 'drawer', x: 366, y: yWall - 20, w: 52, d: 36, h: 17, lift: i * 18, color: '#e9e1c9' })
+  }
+  const bed = (name: string, x: number, bedding: NonNullable<Furniture['bedding']>) => {
+    items.push({ ...newFurniture('bed', x, yWall - 90), name, width: 100, depth: 180, height: 50, rotation: 180, color: '#a9743a', material: 'walnut', bedding })
+  }
+  bed('West Single Bed', 54.5, { sheet: '#1e3150', blanket: '#b3252f', pillow: '#f1eee6' })
+  bed('East Single Bed', 465.5, { sheet: '#1e3a6e', blanket: '#2c4f8f', pillow: '#c8323a', throw: '#7ed3c9' })
+  const desk = { ...newFurniture('desk', 230, yWall - 30), name: 'Study Desk', width: 200, depth: 60, height: 75, rotation: 180, color: '#8a5a2b', material: 'walnut' as const }
+  items.push(desk)
+  part(null, { section: 'Study Desk', name: 'Glass Top', role: 'glass-top', x: 230, y: yWall - 30, w: 200, d: 60, h: 1.2, lift: 75, color: '#27425c', rotation: 180 })
+  items.push({ ...newFurniture('monitor', 215, yWall - 38), name: 'Monitor', width: 50, depth: 18, height: 40, rotation: 180, supportId: desk.id })
+  items.push({ ...newFurniture('gaming', 225, 222), name: 'Desk Chair', width: 62, depth: 62, height: 110, rotation: 0, color: '#25272c', accent: '#3d4046' })
+
+  // ------------------------------------------------------------------ other belongings
+  part(null, { section: 'Garment Steamer', name: 'Steamer', role: 'steamer', x: 47, y: 100, w: 45, d: 25, h: 150, rotation: 0 })
+  items.push({ ...newFurniture('shoe', 503, 82), name: 'Shoe Racks', width: 80, depth: 25, height: 95, rotation: 90, color: '#e8e6e0' })
+
+  // ------------------------------------------------------------------- walls & decorations
+  const art = (kind: 'art-pitch' | 'art-jersey' | 'art-dartboard', wall: WallName, along: number, extra: Partial<Furniture>) => {
+    const f = { ...newFurniture(kind, 0, 0), ...extra }
+    const placed = mountOnWall(f, project, wall, along)
+    items.push(placed ?? f)
+  }
+  art('art-pitch', 'right', 190, { name: 'Football Pitch Wall Graphic', width: 78, height: 190, elevation: 62, color: '#2f7d3c' })
+  art('art-jersey', 'right', 92, { name: 'Jersey · MOHAMED 9', caption: 'MOHAMED|9', width: 70, height: 80, elevation: 125 })
+  art('art-jersey', 'right', 288, { name: 'Jersey · FARES 10', caption: 'FARES|10', width: 70, height: 80, elevation: 125 })
+  art('art-dartboard', 'bottom', 148, { name: 'Dartboard', width: 48, height: 48, elevation: 150 })
+
+  // ---------------------------------------------------------------- ceiling fixtures
+  const fx = (kind: Parameters<typeof newFurniture>[0], name: string, x: number, y: number, extra: Partial<Furniture> = {}) => {
+    const f = newFurniture(kind, x, y); items.push({ ...f, name, ...extra, fx: { ...fixtureDefaults(kind), ...f.fx, ...extra.fx } })
+  }
+  fx('fan-classic', 'Classic Ceiling Fan', 260, 160)
+  fx('light-track', 'Track Lighting', 125, 150, { rotation: 90 })
+  fx('light-spot', 'Spotlight · East 1', 405, 95, { fx: { tilt: 25, pan: 270 } })
+  fx('light-spot', 'Spotlight · East 2', 435, 205, { fx: { tilt: 25, pan: 270 } })
+  fx('light-surface', 'Ceiling Spot', 330, 245)
+
+  const appearance = defaultAppearance()
+  appearance.walls = { all: WALL, top: WALL, right: WALL, bottom: STRIPE_NAVY, left: WALL }
+  appearance.floor = { material: 'walnut', baseColor: '#6a432b', direction: 'horizontal' }
+  appearance.finish = { bottom: { kind: 'stripes', color2: CREAM, stripe: 20, sheen: 'matt' } }
+  appearance.ceiling = { color: '#a9a29a', material: 'matt', crown: true, crownColor: '#f4f2ec', crownSize: 12 }
+  const layout: Layout = { id: uid(), name: ACTUAL_DESIGN_NAME, furniture: items, appearance }
+  project.layouts = [layout]; project.activeLayoutId = layout.id
+  return clone(project)
+}

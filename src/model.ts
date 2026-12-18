@@ -57,6 +57,8 @@ export type Furniture = {
   lift?: number
   /** Fan / light settings. */
   fx?: FixtureInfo
+  /** Wall graphics: text drawn on them, e.g. "MOHAMED|9" on a jersey. */
+  caption?: string
   /** Beds: custom bedding colours. */
   bedding?: { sheet: string; blanket: string; pillow: string; throw?: string }
 }

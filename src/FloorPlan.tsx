@@ -4,6 +4,8 @@ import { activeLayout, type Furniture, type FurnitureKind, type Project } from '
 import { bounds, clampInside, exterior, inside, interior, isCircular, mountNearest, snapToWalls, warnings, footprintOutline } from './geometry'
 import { ALL_INCLUDE, buildDims, DimensionLayer, type MeasureMode } from './measure'
 import { FurnitureArt, FurnitureLabel, PlanDefs, RoomShell } from './PlanArt'
+import { planOrder } from './PlanFixtures'
+import { isCeilingKind } from './fixtures'
 import { clampGroup, groupOf, isHaven, magnetSnap, resizeModule, translate, unionBounds } from './sofa'
 
 type Props = {
@@ -235,7 +237,7 @@ export default function FloorPlan(p: Props) {
     include: p.measureMode === 'all' ? { ...ALL_INCLUDE, outdoor: !coarse } : { room: true, furniture: true, walls: true, pairs: true, openings: true, outdoor: false },
     detail: p.measureMode === 'all' || coarse ? 'basic' : 'detailed',
   }), [p.project, layout, p.furniture, p.measureMode, p.selectedId, p.mobile, p.editMode, k, coarse])
-  const ordered = [...p.furniture.filter(f => f.kind === 'rug'), ...p.furniture.filter(f => f.kind !== 'rug' && !f.supportId), ...p.furniture.filter(f => f.kind !== 'rug' && f.supportId)]
+  const ordered = planOrder(p.furniture)
   const support = selected?.supportId ? p.furniture.find(f => f.id === selected.supportId) : undefined
   const hr = (coarse ? 7 : 4.5) * k, pad = 3 * k, hit = coarse ? 3.4 : 2.2
   return <div className="plan-wrap" ref={wrap}>
@@ -250,7 +252,9 @@ export default function FloorPlan(p: Props) {
         {support&&<rect x={-support.width/2-3*k} y={-support.depth/2-3*k} width={support.width+6*k} height={support.depth+6*k} rx={5*k} transform={`translate(${support.x} ${support.y}) rotate(${support.rotation})`} fill="#6a9b76" fillOpacity=".07" stroke="#6a9b76" strokeOpacity=".65" strokeWidth={1.2*k} strokeDasharray={`${4*k} ${3*k}`} pointerEvents="none"/>}
         {ordered.map(item => <g key={item.id} onPointerDown={e => selectDown(e, item)} style={{ cursor: dragging === 'move' && item.id === p.selectedId ? 'grabbing' : 'grab' }}>
           <FurnitureArt item={item} invalid={warnings(item, p.furniture, p.project).length > 0} />
-          {footprintOutline(item)
+          {isCeilingKind(item.kind)
+            ? <circle cx={item.x} cy={item.y} r={Math.max(Math.min(14, Math.max(item.width, item.depth) / 2), p.mobile ? 22 * k : 0)} fill="transparent" />
+            : footprintOutline(item)
             ? <polygon points={footprintOutline(item)!.map(q => `${q.x},${q.y}`).join(' ')} transform={`translate(${item.x} ${item.y}) rotate(${item.rotation})`} fill="transparent" />
             : isCircular(item)
             ? <ellipse cx={item.x} cy={item.y} rx={Math.max(item.width / 2, p.mobile ? 22 * k : 0)} ry={Math.max(item.depth / 2, p.mobile ? 22 * k : 0)} fill="transparent" />

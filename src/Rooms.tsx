@@ -1,3 +1,4 @@
+import { planOrder } from './PlanFixtures'
 import { useRef, useState, type ReactNode } from 'react'
 import { AirVent, AppWindow, Copy, DoorOpen, FolderOpen, Pencil, Plus, Trees, Trash2, X } from 'lucide-react'
 import { activeLayout, groundPresets, roomTypes, ROOM_LIMITS, WALL_NAMES, newDoor, newWindow, type AC, type Door, type DoorKind, type GlassFrame, type GroundKind, type Project, type RoomType, type WallName, type WallType, type WindowSpec } from './model'
@@ -20,7 +21,7 @@ export function RoomThumb({ room }: { room: Project }) {
   return <svg className="room-thumb" viewBox={`${l - pad} ${t - pad} ${r - l + pad * 2} ${b - t + pad * 2}`} preserveAspectRatio="xMidYMid meet" aria-hidden>
     <PlanDefs appearance={layout.appearance} prefix={prefix} outdoor={room.outdoor} />
     <RoomShell project={room} appearance={layout.appearance} showGrid={false} showMeasurements={false} k={Math.max(r - l, b - t) / 200} prefix={prefix} />
-    {[...layout.furniture.filter(f => f.kind === 'rug'), ...layout.furniture.filter(f => f.kind !== 'rug' && !f.supportId), ...layout.furniture.filter(f => f.kind !== 'rug' && f.supportId)].map(f => <FurnitureArt key={f.id} item={f} prefix={prefix} />)}
+    {planOrder(layout.furniture).map(f => <FurnitureArt key={f.id} item={f} prefix={prefix} />)}
   </svg>
 }
 const fmtDate = (t: number) => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
@@ -54,7 +55,7 @@ export function RoomsPanel({ rooms, activeId, onOpen, onRename, onDuplicate, onD
   </div>
 }
 
-export function NewRoomModal({ onCreate, onClose }: { onCreate: (name: string, type: RoomType, dims: Project['room']) => string | null; onClose: () => void }) {
+export function NewRoomModal({ onCreate, onClose, onTemplate, templateExists }: { onCreate: (name: string, type: RoomType, dims: Project['room']) => string | null; onClose: () => void; onTemplate?: () => void; templateExists?: boolean }) {
   const [type, setType] = useState<RoomType>('garden')
   const [unit, setUnit] = useState<Unit>('m')
   const preset = roomTypes[type]
@@ -79,6 +80,7 @@ export function NewRoomModal({ onCreate, onClose }: { onCreate: (name: string, t
   }
   return <Modal title="New Room" subtitle="Your current room and its designs stay exactly as they are." onClose={onClose}>
     <form className="modal-body" onSubmit={e => { e.preventDefault(); submit() }}>
+      {onTemplate && <button type="button" className="template-card" onClick={() => { onTemplate(); onClose() }}><strong>{templateExists ? 'Open' : 'Add'} “My Actual Bedroom — Original”</strong><small>520 × 320 cm · recreated from your photos and measured plan · {templateExists ? 'already in My Spaces' : 'one click, added once'}</small></button>}
       <label className="modal-text-field"><span>Room name</span><input autoFocus value={name} onChange={e => { setName(e.target.value); setError('') }} /></label>
       <span className="mini-label">Room type <small>a starting preset — everything stays editable</small></span>
       <div className="room-types">{(Object.keys(roomTypes) as RoomType[]).map(t => <button type="button" key={t} className={type === t ? 'active' : ''} onClick={() => pickType(t)}>{roomTypes[t].name}</button>)}</div>
