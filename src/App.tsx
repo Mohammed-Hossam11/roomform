@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
-import { Fan, LampCeiling, Shirt, Target, Armchair, Circle, Menu, Move, Pencil as PencilIcon, SlidersHorizontal, Sofa as SofaIcon, Upload as UploadIcon, Lightbulb, RectangleVertical, Search, Tv, BedDouble, Box, Check, ChevronDown, CircleAlert, CircleHelp, Compass, CloudOff, Copy, Download, FilePlus2, Footprints, Gamepad2, Grid3X3, House, Layers3, LayoutGrid, LoaderCircle, Maximize2, Monitor, Paintbrush, Pencil, Plus, RectangleHorizontal, Redo2, RotateCw, Ruler, Save, Sofa, Sparkles, Sprout, Sun, Table2, Trash2, Undo2, Upload, View, X, Group, Ungroup } from 'lucide-react'
+import { MoreHorizontal, Fan, LampCeiling, Shirt, Target, Armchair, Circle, Menu, Move, Pencil as PencilIcon, SlidersHorizontal, Sofa as SofaIcon, Upload as UploadIcon, Lightbulb, RectangleVertical, Search, Tv, BedDouble, Box, Check, ChevronDown, CircleAlert, CircleHelp, Compass, CloudOff, Copy, Download, FilePlus2, Footprints, Gamepad2, Grid3X3, House, Layers3, LayoutGrid, LoaderCircle, Maximize2, Monitor, Paintbrush, Pencil, Plus, RectangleHorizontal, Redo2, RotateCw, Ruler, Save, Sofa, Sparkles, Sprout, Sun, Table2, Trash2, Undo2, Upload, View, X, Group, Ungroup } from 'lucide-react'
 import FloorPlan from './FloorPlan'
 import { anyDialogOpen, Modal, NumberField, Segmented, Toast, useDialogs } from './ui'
 type AddOptions={width:number;depth:number;height:number;rugShape?:'rectangle'|'circle';mount?:MirrorMount;chaise?:'left'|'right';armDepth?:number}
@@ -9,7 +9,7 @@ import { AppErrorBoundary } from './ErrorBoundary'
 import Home from './Home'
 import { OnboardingTour, SPLASH_THIS_LOAD, WelcomeInvite, WelcomeSplash, readOnboarding, writeOnboarding, type OnboardingStatus } from './Onboarding'
 import { activeLayout, activeRoom, catalog, CATEGORIES, frameColors, isMirrorKind, lugoColors, lugoFabrics, mirrorDepth, mirrorSpecs, woodFinishes, type LugoFabric, type MirrorMount, createRoom, defaultAppearance, floorPresets, freshCopy, gamingPresets, isOutdoorKind, loadStudio, newFurniture, normalizeProject, normalizeStudio, palette, ROOM_LIMITS, rugColors, saveStudio, uid, wallPresets, type FloorMaterial, type Furniture, type FurnitureKind, type Material, type Project, type RoomType, type Studio, type WallName, type WallType } from './model'
-import { canSupport, clampInside, doorBlocked, isLShape, lArm, findSupport, followSupport, isEligibleSupport, mountNearest, mountOnWall, nextWall, wallFrame, fitOpenings, inside, isSolid, openingIssues, overlaps, placeNear, resizeRoom, warnings } from './geometry'
+import { attachedTo, hostOf, canSupport, clampInside, doorBlocked, isLShape, lArm, findSupport, followSupport, isEligibleSupport, mountNearest, mountOnWall, nextWall, wallFrame, fitOpenings, inside, isSolid, openingIssues, overlaps, placeNear, resizeRoom, warnings } from './geometry'
 import { generateIdeas } from './generator'
 import { CeilingPanel, FinishPanel, FixturePanel, PartsPanel } from './Panels'
 import { isArtKind, isCeilingKind, isFanKind, isLightKind } from './fixtures'
@@ -223,6 +223,7 @@ export default function App() {
   const [isMobile,setIsMobile]=useState(()=>typeof window!=='undefined'&&window.matchMedia('(max-width: 820px)').matches)
   useEffect(()=>{const mq=window.matchMedia('(max-width: 820px)');const on=()=>{setIsMobile(mq.matches);if(!mq.matches)setPanel(null)};return onMediaChange(mq,on)},[])
   const [sizeOpen,setSizeOpen]=useState(false)
+  const [moreOpen,setMoreOpen]=useState(false)
   const [roomDraft,setRoomDraft]=useState({width:String(boot.studio.rooms[0].room.width),depth:String(boot.studio.rooms[0].room.depth),ceiling:String(boot.studio.rooms[0].room.ceiling)})
   const [roomError,setRoomError]=useState('')
   const [roomConfirm,setRoomConfirm]=useState<{project:Project;overlapping:string[];moved:number}|null>(null)
@@ -241,6 +242,7 @@ export default function App() {
   useEffect(()=>{setSelectedId(null);past.current=[];future.current=[];setOpenDoors({})},[project.id])
   useEffect(()=>{setRoomDraft({width:String(fromCm(RW,unit)),depth:String(fromCm(RD,unit)),ceiling:String(fromCm(RC,unit))});setRoomError('')},[RW,RD,RC,unit])
   useEffect(()=>{if(!selected)setSizeOpen(false)},[selected])
+  useEffect(()=>{setMoreOpen(false)},[selectedId,view])
   const checkpoint=()=>{past.current.push(copy(project));if(past.current.length>80)past.current.shift();future.current=[]}
   const update=(fn:(draft:Project)=>void,record=true)=>{if(record)checkpoint();setProject(prev=>{const draft=copy(prev);fn(draft);return draft})}
   const updateFurniture=(item:Furniture,record=true)=>{
@@ -260,6 +262,8 @@ export default function App() {
     update(d=>{const l=activeLayout(d),before=l.furniture.find(f=>f.id===item.id);l.furniture=l.furniture.map(f=>{
       if(f.id===item.id)return fitted
       if(before&&f.supportId===item.id){const moved=followSupport(f,before,fitted);return canSupport(moved,fitted)?moved:{...moved,supportId:undefined}}
+      // Attached trim (a desk's glass top) travels, turns, resizes and renames with its host.
+      if(before&&hostOf(f,l.furniture)?.id===item.id){const moved=followSupport(f,before,fitted);return {...moved,width:fitted.width,depth:fitted.depth,name:f.name.replace(before.name,fitted.name),part:f.part&&{...f.part,section:fitted.name}}}
       return f
     })},record)
     return true
@@ -270,7 +274,8 @@ export default function App() {
   const asm=grouped&&!!selected?.part&&selected.id===members[0].id
   /** Click/tap selection (2D and 3D). A grouped assembly of parts is chosen as a whole; Edit Parts (ungrouped) picks single parts. */
   const pickItem=(id:string)=>{
-    const f=furniture.find(x=>x.id===id);if(!f){setSelectedId(null);return}
+    let f=furniture.find(x=>x.id===id);if(!f){setSelectedId(null);return}
+    const host=hostOf(f,furniture);if(host){f=host;id=host.id}
     if(f.groupId&&f.grouped!==false){
       const g=furniture.filter(x=>x.groupId===f.groupId)
       if(g.length>1&&g.some(x=>x.part)){if(selected?.groupId===f.groupId)return;setSelectedId(g[0].id);return}
@@ -424,11 +429,12 @@ export default function App() {
     const res=isSolid(proto)?placeNear(proto,furniture,project):(()=>{const c=clampInside(proto,project);return c?{item:c,free:true}:null})()
     if(!res){setNotice('This item cannot be duplicated inside the room.');return}
     const item={...res.item,supportId:findSupport(res.item,furniture)?.id}
-    update(d=>activeLayout(d).furniture.push(item));setSelectedId(item.id)
+    const extras=attachedTo(selected,furniture).map(t=>({...t,id:uid(),name:t.name.replace(selected.name,item.name),part:t.part&&{...t.part,section:item.name},x:t.x+item.x-selected.x,y:t.y+item.y-selected.y}))
+    update(d=>activeLayout(d).furniture.push(item,...extras));setSelectedId(item.id)
     if(!res.free)setNotice('No free spot was found — the copy overlaps another item.')
   }
-  const removeIds=(list:string[])=>{const ids=new Set(list);update(d=>{activeLayout(d).furniture=activeLayout(d).furniture.filter(f=>!ids.has(f.id)).map(f=>ids.has(f.supportId??'')?{...f,supportId:undefined}:f)});setSelectedId(null)}
-  const remove=async()=>{if(!selected)return;if(members.length>1&&!await dialogs.confirm({title:`Delete the whole group (${members.length} parts)?`,message:`This removes all ${members.length} parts of the group: ${[...new Set(members.map(m=>m.part?.section??m.name))].slice(0,4).join(', ')}${new Set(members.map(m=>m.part?.section??m.name)).size>4?'…':''}. To delete a single part, choose Ungroup / Edit Parts first. You can undo this.`,confirmLabel:`Delete ${members.length} parts`,danger:true}))return;const ids=new Set(members.map(m=>m.id));update(d=>{activeLayout(d).furniture=activeLayout(d).furniture.filter(f=>!ids.has(f.id)).map(f=>ids.has(f.supportId??'')?{...f,supportId:undefined}:f)});setSelectedId(null)}
+  const removeIds=(list:string[])=>{const ids=new Set(list);for(const id of list){const h=furniture.find(f=>f.id===id);if(h)attachedTo(h,furniture).forEach(a=>ids.add(a.id))};update(d=>{activeLayout(d).furniture=activeLayout(d).furniture.filter(f=>!ids.has(f.id)).map(f=>ids.has(f.supportId??'')?{...f,supportId:undefined}:f)});setSelectedId(null)}
+  const remove=async()=>{if(!selected)return;if(members.length>1&&!await dialogs.confirm({title:`Delete the whole group (${members.length} parts)?`,message:`This removes all ${members.length} parts of the group: ${[...new Set(members.map(m=>m.part?.section??m.name))].slice(0,4).join(', ')}${new Set(members.map(m=>m.part?.section??m.name)).size>4?'…':''}. To delete a single part, choose Ungroup / Edit Parts first. You can undo this.`,confirmLabel:`Delete ${members.length} parts`,danger:true}))return;removeIds(members.map(m=>m.id))}
   const undo=()=>{const prev=past.current.pop();if(!prev)return;future.current.push(copy(project));setProject(prev);setSelectedId(null)}
   const redo=()=>{const next=future.current.pop();if(!next)return;past.current.push(copy(project));setProject(next);setSelectedId(null)}
   const switchLayout=(id:string)=>{update(d=>{d.activeLayoutId=id});setSelectedId(null)}
@@ -692,7 +698,7 @@ export default function App() {
       </aside>
       <main className="main-area"><div className={`canvas-header ${isMobile&&view==='3d'?'with-camera':''}`}><div><span className="eyebrow">{project.name.toUpperCase()} · CURRENT DESIGN</span><h1>{layout.name}</h1><p>{RW} × {RD} cm <span>·</span> ceiling {RC} cm <span>·</span> {furniture.length} furniture items</p></div><div className="canvas-header-actions"><button onClick={renameDesign}>Rename design</button>{view==='3d'&&<div className="camera-switch">{([['overview','3D Overview'],['inside','Inside Room'],['top','Top View'],...(project.outdoor.visible&&project.outdoor.ground!=='none'||Object.values(project.walls).some(w=>w.type!=='solid')?[['exterior','Exterior View'] as const]:[])] as const).map(([v,label])=><button key={v} className={camera===v?'active':''} onClick={()=>{setCamera(v);setViewReset(n=>n+1)}}>{isMobile?{overview:'Overview',inside:'Inside',top:'Top',exterior:'Outside'}[v]:label}</button>)}</div>}</div></div>
         <div className="canvas-card">{view==='2d'?<FloorPlan project={project} furniture={furniture} selectedId={selectedId} showGrid={grid} measureMode={measureMode} snap={snap} mobile={isMobile} editMode={editMode} onSelect={id=>id?pickItem(id):setSelectedId(null)} onMove={item=>updateFurniture(item,false)} onMoveMany={items=>updateMany(items,false)} onCommit={checkpoint} onAdd={(kind,x,y)=>setAddDraft({kind,x,y})} onRotate={rotate90} onDuplicate={duplicate} onDelete={remove} onEditSize={()=>setSizeOpen(true)} groupState={groupable?(grouped?'grouped':'ungrouped'):null} onToggleGroup={toggleGroup} openDoors={openDoors}/>:<AppErrorBoundary onRecover={()=>setView('2d')}><Suspense fallback={<div className="view-loading">Loading 3D view…</div>}><Room3D wallView={prefs.wallView} edit={{enabled:true,selectedId,mode:editMode,snap,coarse:isCoarse,pickedWall,onSelect:id=>{setSelectedId(id);if(id)setPickedWall(null)},onPickItem:id=>{pickItem(id);setPickedWall(null)},onMove:item=>updateFurniture(item,false),onMoveMany:items=>updateMany(items,false),onCommit:checkpoint,onPickWall:w=>{setPickedWall(w);if(w)setWallTarget(w)}}} project={project} furniture={furniture} mode={camera} resetKey={viewReset} onReset={()=>setViewReset(n=>n+1)} openDoors={openDoors} onToggleDoor={id=>setOpenDoors(o=>({...o,[id]:!o[id]}))} onToggleAll={()=>setOpenDoors(o=>{const any=project.doors.some(d=>o[d.id]);return Object.fromEntries(project.doors.map(d=>[d.id,!any]))})}/></Suspense></AppErrorBoundary>}{view==='3d'&&<div className="wall-switch-float" role="radiogroup" aria-label="Wall visibility">{([['solid','Solid walls'],['cutaway','Cutaway'],['transparent','See-through']] as [WallView,string][]).map(([v,l])=><button key={v} role="radio" aria-checked={prefs.wallView===v} className={prefs.wallView===v?'active':''} onClick={()=>setPrefs(p=>({...p,wallView:v}))}>{l}</button>)}</div>}</div>
-        {(view==='3d'||isMobile)&&selected&&<div className={`mobile-object-bar ${view==='3d'?'bar-3d':''}`} role="toolbar" aria-label={`${selected.name} tools`}>
+        {view==='2d'&&isMobile&&selected&&<div className="mobile-object-bar" role="toolbar" aria-label={`${selected.name} tools`}>
           <button className={editMode==='move'?'active':''} aria-pressed={editMode==='move'} onClick={()=>setEditMode('move')}><Move size={18}/><span>Move</span></button>
           <button className={editMode==='resize'?'active':''} aria-pressed={editMode==='resize'} disabled={selected.mount==='wall'||grouped} onClick={()=>setEditMode('resize')}><Maximize2 size={18}/><span>Resize</span></button>
           <button onClick={()=>setSizeOpen(true)}><Ruler size={18}/><span>Size</span></button>
@@ -702,6 +708,20 @@ export default function App() {
           <button className="danger" onClick={remove}><Trash2 size={18}/><span>Delete</span></button>
           {isMobile&&<button onClick={()=>setPanel('inspector')}><Paintbrush size={18}/><span>Edit</span></button>}
           <button onClick={()=>setSelectedId(null)} aria-label="Done, deselect"><Check size={18}/><span>Done</span></button>
+        </div>}
+        {view==='3d'&&selected&&<div className="bar3d" role="toolbar" aria-label={`${asm?'Grouped assembly':selected.name} tools`} data-testid="bar3d">
+          <button className={editMode==='move'?'active':''} aria-pressed={editMode==='move'} onClick={()=>setEditMode('move')} title="Move — drag the selected item"><Move size={18}/><span>Move</span></button>
+          <button onClick={()=>setSizeOpen(true)} disabled={asm} title="Edit exact size"><Ruler size={18}/><span>Edit size</span></button>
+          <button onClick={rotate90} title="Rotate 90°"><RotateCw size={18}/><span>Rotate</span></button>
+          <button className="danger" onClick={remove} title="Delete (Del)"><Trash2 size={18}/><span>Delete</span></button>
+          <button className={moreOpen?'active':''} aria-expanded={moreOpen} aria-haspopup="menu" onClick={()=>setMoreOpen(v=>!v)} title="More actions"><MoreHorizontal size={18}/><span>More</span></button>
+          {moreOpen&&<div className="bar3d-more" role="menu">
+            <button role="menuitem" onClick={()=>{duplicate();setMoreOpen(false)}}><Copy size={16}/> Duplicate</button>
+            {groupable&&<button role="menuitem" onClick={()=>{toggleGroup();setMoreOpen(false)}}>{grouped?<Ungroup size={16}/>:<Group size={16}/>} {grouped?'Ungroup':'Group'}</button>}
+            {!(selected.mount==='wall'||grouped)&&<button role="menuitem" onClick={()=>{setEditMode(editMode==='resize'?'move':'resize');setMoreOpen(false)}}><Maximize2 size={16}/> {editMode==='resize'?'Hide resize handles':'Drag-resize handles'}</button>}
+            {isMobile&&<button role="menuitem" onClick={()=>{setPanel('inspector');setMoreOpen(false)}}><Paintbrush size={16}/> All settings</button>}
+            <button role="menuitem" onClick={()=>{setSelectedId(null)}}><Check size={16}/> Done</button>
+          </div>}
         </div>}
         {view==='3d'&&pickedWall&&!selected&&<div className="wall-pick-bar" role="status"><strong>{cap(pickedWall)} wall selected</strong><button onClick={()=>{setWallTarget(pickedWall);if(isMobile)setPanel('inspector');else document.querySelector('.appearance-section')?.scrollIntoView({behavior:'smooth',block:'start'})}}><Paintbrush size={15}/> Edit Wall Appearance</button><button onClick={()=>setPickedWall(null)} aria-label="Close"><X size={15}/></button></div>}
         <div className="canvas-footer">{view==='2d'?<><button className={grid?'enabled':''} onClick={()=>setGrid(v=>!v)}><Grid3X3 size={16}/> Grid</button><button className={snap?'enabled':''} onClick={()=>setSnap(v=>!v)}><Check size={16}/> Snap to grid & walls</button><div className="measure-switch" role="radiogroup" aria-label="Measurements"><span><Ruler size={15}/> Measurements</span>{(['off','selected','all'] as MeasureMode[]).map(m=><button key={m} role="radio" aria-checked={measureMode===m} className={measureMode===m?'active':''} onClick={()=>setPrefs(p=>({...p,measureMode:m}))}>{m==='off'?'Off':m==='selected'?'Selected':'All'}</button>)}</div></>:<span><View size={16}/> {selected?'Drag the selected item to move it · Done to release the camera':(prefs.wallView==='solid'&&(camera==='overview'||camera==='exterior')?'Walls are solid — choose Inside Room, Top View or Cutaway to see in · Drag to orbit':'Tap an item to edit it · Drag empty space to orbit · Scroll to zoom')}</span>}<span className="scale-note">All dimensions in centimeters</span></div>

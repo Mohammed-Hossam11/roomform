@@ -524,11 +524,29 @@ function fitDistance(base:THREE.PerspectiveCamera,aspect:number,fov:number,up:TH
 }
 /** Frames the room for each camera preset, keeps the user's angle when the
  *  room is resized, and keeps the camera out of the floor and walls. */
-function CameraRig({view,w,d,h,resetKey,front='bottom',roomId=''}:{view:CameraView;w:number;d:number;h:number;resetKey:number;front?:WallName;roomId?:string}) {
+type Blocker={x:number;z:number;hw:number;hd:number;cos:number;sin:number}
+/** Footprints of furniture tall enough to bump into at eye level (wardrobes, shelving towers), in metres. */
+function blockersOf(furniture:Furniture[],W:number,D:number):Blocker[]{
+  return furniture.filter(f=>f.mount!=='wall'&&!isCeilingKind(f.kind)&&!isArtKind(f.kind)&&f.kind!=='rug'&&(f.kind==='part'?(f.lift??0):0)<EYE&&(f.kind==='part'?(f.lift??0)/100:0)+f.height/100>1.3)
+    .map(f=>{const r=f.rotation*Math.PI/180;return {x:(f.x-W/2)/100,z:(f.y-D/2)/100,hw:f.width/200,hd:f.depth/200,cos:Math.cos(r),sin:Math.sin(r)}})
+}
+function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[]}:{view:CameraView;w:number;d:number;h:number;resetKey:number;front?:WallName;roomId?:string;blockers?:Blocker[]}) {
   const {camera,controls,size,gl}=useThree()
   const last=useRef<{view:CameraView;resetKey:number;fit:number;roomId:string}|null>(null)
   const inset=.25 // closest the eye may get to a wall (m)
-  const clampEye=(p:THREE.Vector3)=>{p.x=Math.max(-w/2+inset,Math.min(w/2-inset,p.x)); p.z=Math.max(-d/2+inset,Math.min(d/2-inset,p.z)); p.y=EYE}
+  const blockRef=useRef(blockers); blockRef.current=blockers
+  const clampEye=(p:THREE.Vector3)=>{
+    p.x=Math.max(-w/2+inset,Math.min(w/2-inset,p.x)); p.z=Math.max(-d/2+inset,Math.min(d/2-inset,p.z)); p.y=EYE
+    // Never stand inside a wardrobe or shelving tower: slide out along the shortest side.
+    for(const b of blockRef.current){
+      const dx=p.x-b.x,dz=p.z-b.z, lx=dx*b.cos+dz*b.sin, lz=-dx*b.sin+dz*b.cos, ex=b.hw+.14, ez=b.hd+.14
+      if(Math.abs(lx)>=ex||Math.abs(lz)>=ez)continue
+      const px=ex-Math.abs(lx), pz=ez-Math.abs(lz)
+      const nx=px<pz?Math.sign(lx||1)*ex:lx, nz=px<pz?lz:Math.sign(lz||1)*ez
+      p.x=b.x+nx*b.cos-nz*b.sin; p.z=b.z+nx*b.sin+nz*b.cos
+    }
+    p.x=Math.max(-w/2+inset,Math.min(w/2-inset,p.x)); p.z=Math.max(-d/2+inset,Math.min(d/2-inset,p.z))
+  }
   useEffect(()=>{
     const orbit=controls as unknown as Orbit|null
     if(!orbit||!size.width||!size.height)return
@@ -584,35 +602,33 @@ function CameraRig({view,w,d,h,resetKey,front='bottom',roomId=''}:{view:CameraVi
         const off=orbit.target.clone().sub(p)
         clampEye(p); orbit.target.copy(p).add(off)
       } else if(p.y<.25) p.y=.25
+      // Read-only camera snapshot on the canvas element (used by the browser tests; no React state).
+      gl.domElement.dataset.cam=JSON.stringify({p:[p.x,p.y,p.z].map(v=>+v.toFixed(3)),t:[orbit.target.x,orbit.target.y,orbit.target.z].map(v=>+v.toFixed(3)),fov:(camera as THREE.PerspectiveCamera).fov,view})
     }
     orbit.addEventListener('change',clamp)
+    clamp()
     // Scroll walks forward/back in the eye-level view instead of zooming.
+    const stepBy=(metres:number)=>{
+      const fwd=orbit.target.clone().sub(camera.position); fwd.y=0
+      if(fwd.lengthSq()<1e-8)return
+      fwd.normalize().multiplyScalar(metres)
+      camera.position.add(fwd); orbit.target.add(fwd); clamp(); orbit.update()
+    }
     const wheel=(e:WheelEvent)=>{
       if(view!=='inside')return
       e.preventDefault()
-      const fwd=orbit.target.clone().sub(camera.position); fwd.y=0
-      if(fwd.lengthSq()<1e-8)return
-      fwd.normalize().multiplyScalar(-Math.sign(e.deltaY)*Math.min(.35,Math.abs(e.deltaY)*.0025))
-      camera.position.add(fwd); orbit.target.add(fwd); clamp(); orbit.update()
+      stepBy(-Math.sign(e.deltaY)*Math.min(.35,Math.abs(e.deltaY)*.0025))
     }
-    // Arrow keys / WASD step around the room in the eye-level view.
-    const key=(e:KeyboardEvent)=>{
-      if(view!=='inside'||(e.target as HTMLElement)?.closest?.('input,textarea,select'))return
-      const k=e.key.toLowerCase(), f=orbit.target.clone().sub(camera.position); f.y=0
-      if(f.lengthSq()<1e-8)return
-      f.normalize(); const r=new THREE.Vector3(-f.z,0,f.x), step=.15, mv=new THREE.Vector3()
-      if(k==='w'||k==='arrowup')mv.addScaledVector(f,step); else if(k==='s'||k==='arrowdown')mv.addScaledVector(f,-step)
-      else if(k==='a'||k==='arrowleft')mv.addScaledVector(r,-step); else if(k==='d'||k==='arrowright')mv.addScaledVector(r,step); else return
-      e.preventDefault(); camera.position.add(mv); orbit.target.add(mv); clamp(); orbit.update()
+    // Two-finger pinch walks forward/back in the eye-level view (touch has no wheel).
+    const fingers=new Map<number,{x:number;y:number}>(); let gap=0
+    const spread=()=>{const [a,b]=[...fingers.values()];return Math.hypot(a.x-b.x,a.y-b.y)}
+    const down=(e:PointerEvent)=>{if(e.pointerType!=='touch')return;fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(fingers.size===2)gap=spread()}
+    const moveP=(e:PointerEvent)=>{
+      if(view!=='inside'||!fingers.has(e.pointerId))return
+      fingers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+      if(fingers.size===2){const g=spread();stepBy((g-gap)*.006);gap=g}
     }
-    // On-screen walk buttons (touch devices) dispatch 'roomform:walk' with {forward, side} in metres.
-    const walk=(e:Event)=>{
-      if(view!=='inside')return
-      const {forward=0,side=0}=(e as CustomEvent<{forward?:number;side?:number}>).detail??{}
-      const f=orbit.target.clone().sub(camera.position); f.y=0; if(f.lengthSq()<1e-8)return
-      f.normalize(); const r=new THREE.Vector3(-f.z,0,f.x), mv=new THREE.Vector3().addScaledVector(f,forward).addScaledVector(r,side)
-      camera.position.add(mv); orbit.target.add(mv); clamp(); orbit.update()
-    }
+    const up=(e:PointerEvent)=>{fingers.delete(e.pointerId);if(fingers.size===2)gap=spread()}
     // 'roomform:look' {pos,target} (metres, room centre = 0) points the eye-level camera at a spot, e.g. a wall.
     const look=(e:Event)=>{
       if(view!=='inside')return
@@ -622,8 +638,8 @@ function CameraRig({view,w,d,h,resetKey,front='bottom',roomId=''}:{view:CameraVi
       orbit.target.copy(camera.position).addScaledVector(fwd,LOOK); camera.lookAt(orbit.target); orbit.update()
     }
     const el=gl.domElement
-    el.addEventListener('wheel',wheel,{passive:false}); window.addEventListener('keydown',key); window.addEventListener('roomform:walk',walk); window.addEventListener('roomform:look',look)
-    return()=>{orbit.removeEventListener('change',clamp);el.removeEventListener('wheel',wheel);window.removeEventListener('keydown',key);window.removeEventListener('roomform:walk',walk);window.removeEventListener('roomform:look',look)}
+    el.addEventListener('wheel',wheel,{passive:false}); el.addEventListener('pointerdown',down); el.addEventListener('pointermove',moveP); el.addEventListener('pointerup',up); el.addEventListener('pointercancel',up); window.addEventListener('roomform:look',look)
+    return()=>{orbit.removeEventListener('change',clamp);el.removeEventListener('wheel',wheel);el.removeEventListener('pointerdown',down);el.removeEventListener('pointermove',moveP);el.removeEventListener('pointerup',up);el.removeEventListener('pointercancel',up);window.removeEventListener('roomform:look',look)}
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[camera,controls,gl,view,w,d,h])
   return null
@@ -857,6 +873,7 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
   const selItem=edit?.enabled?furniture.find(f=>f.id===edit.selectedId):undefined
   const selIds=useMemo(()=>new Set(selItem?groupOf(selItem,furniture).map(f=>f.id):[]),[selItem,furniture])
   // Mirrors re-capture their reflection when the room's contents or finishes change.
+  const blockers=useMemo(()=>blockersOf(furniture,W,D),[furniture,W,D])
   const sceneKey=useMemo(()=>[furniture.map(f=>`${f.id}:${Math.round(f.x)}:${Math.round(f.y)}:${Math.round(f.rotation)}:${f.color}:${Math.round(f.width)}:${Math.round(f.height)}:${f.supportId??''}`).join(','),floor.material,floor.baseColor,JSON.stringify(appearance.walls),mode,JSON.stringify(project.walls),W,D].join('|'),[furniture,floor.material,floor.baseColor,appearance.walls,mode,project.walls,W,D])
   return <div className="three-stage" onPointerDownCapture={e=>{downAt.current=[e.clientX,e.clientY]}}>
     <Canvas onPointerMissed={e=>{if(!edit?.enabled)return;if(Math.hypot(e.clientX-downAt.current[0],e.clientY-downAt.current[1])>6)return;edit.onSelect(null);edit.onPickWall(null)}} shadows="soft" dpr={COARSE?[1,1.25]:[1,2]} gl={{preserveDrawingBuffer:true,antialias:!COARSE}} camera={{position:[5.6,4.1,5.8],fov:42,near:.05,far:300}}
@@ -892,14 +909,10 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
       {edit&&<EditorBridge edit={edit} project={project} furniture={furniture} apiRef={api}/>}
       {edit&&<Selection3D edit={edit} project={project} furniture={furniture} ceilingM={h} apiRef={api}/>}
       {furniture.map(item=><SceneFurniture key={item.id} item={item} roomWidth={W} roomDepth={D} sceneKey={sceneKey} supportHeight={furniture.find(f=>f.id===item.supportId)?.height??0} hasMonitor={furniture.some(f=>f.kind==='monitor'&&f.supportId===item.id)} ceilingM={h} real={realLights.has(item.id)} onGrab={edit?.enabled?e=>{if(e.pointerType==='mouse'&&e.button!==0)return;if(selIds.has(item.id)&&edit.mode==='move'){e.stopPropagation();api.current?.begin(e,item)}}:undefined} onPick={edit?.enabled?e=>{if(e.delta>6)return;e.stopPropagation();edit.onPickItem(item.id)}:undefined}/>)}
-      <CameraRig view={mode} w={w} d={d} h={h} resetKey={resetKey} front={front} roomId={project.id}/>
+      <CameraRig view={mode} w={w} d={d} h={h} resetKey={resetKey} front={front} roomId={project.id} blockers={blockers}/>
       <OrbitControls makeDefault enableDamping dampingFactor={.09} rotateSpeed={mode==='inside'?.45:.75} zoomSpeed={.9} panSpeed={.85} screenSpacePanning enablePan={mode!=='inside'} enableZoom={mode!=='inside'}/>
     </Canvas>
-    {mode==='inside'&&<div className="view-hint">{COARSE?'Drag to look around · Use the arrows to walk':'Drag to look around · Scroll or W A S D to walk'}</div>}
-    {mode==='inside'&&<div className="walk-pad" aria-label="Walk">
-      {([['↑',{forward:.3},'Step forward'],['←',{side:-.3},'Step left'],['↓',{forward:-.3},'Step back'],['→',{side:.3},'Step right']] as const).map(([label,detail,title])=>
-        <button key={title} title={title} aria-label={title} onClick={()=>window.dispatchEvent(new CustomEvent('roomform:walk',{detail}))}>{label}</button>)}
-    </div>}
+    {mode==='inside'&&<div className="view-hint">{COARSE?'Drag to look around · Pinch to walk':'Drag to look around · Scroll to walk'}</div>}
     <div className="view-controls">
       {doors.length>0&&onToggleAll&&<button onClick={onToggleAll} title={anyOpen?'Close doors':'Open doors'}><DoorOpen size={14}/> {anyOpen?(doors.length>1?'Close doors':'Close door'):(doors.length>1?'Open doors':'Open door')}</button>}
       {onReset&&<button onClick={onReset} title="Reset view"><RotateCcw size={14}/> Reset view</button>}

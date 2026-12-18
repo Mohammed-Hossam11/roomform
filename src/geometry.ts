@@ -409,3 +409,13 @@ export function resizeRoom(project: Project, room: { width: number; depth: numbe
   }
   return { project: next, moved, overlapping }
 }
+
+/** A loose trim piece that belongs to a piece of furniture (e.g. a desk's glass top): an ungrouped
+ *  part whose section is that item's name. Selecting it selects the host; the host carries it. */
+export function hostOf(f: Furniture, all: Furniture[]): Furniture | undefined {
+  const section = f.part?.section
+  if (f.kind !== 'part' || f.groupId || !section) return undefined
+  return all.filter(o => o.id !== f.id && o.kind !== 'part' && o.name === section)
+    .sort((a, b) => Math.hypot(f.x - a.x, f.y - a.y) - Math.hypot(f.x - b.x, f.y - b.y))[0]
+}
+export const attachedTo = (host: Furniture, all: Furniture[]) => host.kind === 'part' ? [] : all.filter(f => f.id !== host.id && hostOf(f, all)?.id === host.id)

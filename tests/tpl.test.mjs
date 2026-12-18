@@ -86,3 +86,15 @@ test('rooms saved with the old Bed-Desk-Bed layout are upgraded safely with a ba
   assert.equal(hasOldBedroomLayout(up.project), false, 'backup design does not re-trigger the offer')
   assert.equal(upgradeBedroomLayout(up.project), null, 'idempotent')
 })
+
+import { hostOf, attachedTo } from '../src/geometry.ts'
+test('a desk owns its glass top: picking the top resolves to the desk, deleting the desk carries it', () => {
+  const f = buildActualBedroom().layouts[0].furniture
+  for (const n of ['Desk 1 (left)', 'Desk 2']) {
+    const desk = f.find(i => i.name === n), top = f.find(i => i.name === `${n} · Glass Top`)
+    assert.equal(hostOf(top, f)?.id, desk.id)
+    assert.deepEqual(attachedTo(desk, f).map(i => i.id), [top.id])
+  }
+  assert.equal(hostOf(f.find(i => i.name === 'Bed 1 (left)'), f), undefined)
+  assert.equal(f.filter(i => hostOf(i, f)).length, 2, 'only the two glass tops are attached trim')
+})

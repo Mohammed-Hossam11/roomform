@@ -60,6 +60,7 @@ export function EditorBridge({ edit, project, furniture, apiRef }: { edit: Edit3
     tools.ray.setFromCamera(tools.ndc, camera)
     tools.plane.constant = -y
     if (!tools.ray.ray.intersectPlane(tools.plane, tools.hit)) return null
+    if (tools.hit.distanceTo(camera.position) > 30) return null // grazing ray at the horizon: ignore instead of flinging the item
     const { room } = latest.current.project
     return { x: tools.hit.x * 100 + room.width / 2, y: tools.hit.z * 100 + room.depth / 2 }
   }
