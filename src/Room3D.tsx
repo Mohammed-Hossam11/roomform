@@ -11,11 +11,12 @@ import { HAVEN, hvOf } from './sofa'
 import { EditorBridge, Selection3D, type Edit3D, type EditApi } from './Edit3D'
 import { groupOf } from './sofa'
 import { ArchWindow3D, ceilingTexture, CabinetPart3D, Fan3D, Light3D, WallArt3D, wallTexture } from './Parts3D'
-import { defaultCeiling, isArtKind, isFanKind, isLightKind, type WallFinish } from './fixtures'
+import { defaultCeiling, isArtKind, isCeilingKind, isFanKind, isLightKind, type WallFinish } from './fixtures'
 import { luxColumn, luxCornerOutline, luxMirror, luxOf, luxRunLayout } from './wardrobe'
 
 const m=(cm:number)=>cm/100
 /** Phones/tablets: lighter shadow maps and mirror reflections, same geometry. */
+const MIN_HIT=.3 // metres: smaller objects get an invisible hit box this big so they are easy to click
 const COARSE=typeof window!=='undefined'&&window.matchMedia('(pointer: coarse)').matches
 function shade(hex:string,delta:number){const n=parseInt(hex.slice(1),16);return '#'+[16,8,0].map(shift=>Math.max(0,Math.min(255,((n>>shift)&255)+delta)).toString(16).padStart(2,'0')).join('')}
 function Box({size,position,color,roughness=.83,opacity=1,rotation,map,onClick,ghost,glow}:{size:[number,number,number];position:[number,number,number];color:string;roughness?:number;opacity?:number;rotation?:[number,number,number];map?:THREE.Texture;onClick?:(e:ThreeEvent<MouseEvent>)=>void;ghost?:boolean;glow?:boolean}) {
@@ -377,7 +378,7 @@ function LuxSection3D({item,sceneKey}:{item:Furniture;sceneKey:string}) {
     })()}
   </>
 }
-function SceneFurniture({item,roomWidth,roomDepth,sceneKey='',supportHeight=0,hasMonitor=false,ceilingM=2.8,real=false,onGrab}:{onGrab?:(e:ThreeEvent<PointerEvent>)=>void;item:Furniture;roomWidth:number;roomDepth:number;sceneKey?:string;supportHeight?:number;hasMonitor?:boolean;ceilingM?:number;real?:boolean}) {
+function SceneFurniture({item,roomWidth,roomDepth,sceneKey='',supportHeight=0,hasMonitor=false,ceilingM=2.8,real=false,onGrab,onPick}:{onGrab?:(e:ThreeEvent<PointerEvent>)=>void;onPick?:(e:ThreeEvent<MouseEvent>)=>void;item:Furniture;roomWidth:number;roomDepth:number;sceneKey?:string;supportHeight?:number;hasMonitor?:boolean;ceilingM?:number;real?:boolean}) {
   const w=m(item.width),d=m(item.depth),h=m(item.height)
   const x=m(item.x-roomWidth/2),z=m(item.y-roomDepth/2)
   const wood=item.color
@@ -498,9 +499,13 @@ function SceneFurniture({item,roomWidth,roomDepth,sceneKey='',supportHeight=0,ha
       {(item.kind==='dresser'||item.kind==='bedside'||item.kind==='shelf') && [0.3,0.53,0.76].map(q=><Box key={q} size={[w*.75,.016,.015]} position={[0,h*q,d/2+.01]} color="#7c6552"/>)}
     </>
   }
+  const small=item.kind!=='part'&&!isArtKind(item.kind)&&!isMirrorKind(item.kind)&&item.kind!=='rug'&&Math.min(w,d,h)<MIN_HIT
   const y=isFanKind(item.kind)||isLightKind(item.kind)?ceilingM:item.kind==='part'?m(item.lift??0)+m(supportHeight):m(supportHeight)
-  return <group position={[x,y,z]} rotation={[0,-item.rotation*Math.PI/180,0]} onPointerDown={onGrab}>{body}</group>
+  return <group position={[x,y,z]} rotation={[0,-item.rotation*Math.PI/180,0]} onPointerDown={onGrab} onClick={onPick}>{body}
+    {onPick&&small&&<mesh position={[0,(isCeilingKind(item.kind)?-1:1)*Math.max(h,MIN_HIT)/2,0]}><boxGeometry args={[Math.max(w,MIN_HIT),Math.max(h,MIN_HIT),Math.max(d,MIN_HIT)]}/><meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false}/></mesh>}
+  </group>
 }
+export type WallView='solid'|'cutaway'|'transparent'
 export type CameraView='overview'|'inside'|'top'|'exterior'
 type Orbit={target:THREE.Vector3;update:()=>void;minDistance:number;maxDistance:number;maxPolarAngle:number;minPolarAngle:number;addEventListener:(t:'change',f:()=>void)=>void;removeEventListener:(t:'change',f:()=>void)=>void}
 const FOV:Record<CameraView,number>={overview:42,inside:68,top:40,exterior:50}
@@ -649,9 +654,9 @@ function WallPiece({size,position,color,opacity,finish,a,len,hh,onPick,picked}:{
   return <Box size={size} position={position} color={map?'#ffffff':color} opacity={opacity} map={map} roughness={finish?.sheen==='gloss'?.35:finish?.sheen==='satin'?.6:.88} ghost={opacity<1} glow={picked} onClick={onPick?e=>{if(e.delta>6)return;e.stopPropagation();onPick()}:undefined}/>
 }
 /** Cornice along the top of every solid wall (ceiling & lighting settings). */
-function Crown({project,spec}:{project:Project;spec:{crownColor:string;crownSize:number}}) {
+function Crown({project,spec,skip}:{project:Project;spec:{crownColor:string;crownSize:number};skip?:Set<WallName>}) {
   const W=m(project.room.width),D=m(project.room.depth),H=m(project.room.ceiling),sz=m(spec.crownSize)
-  return <>{WALL_NAMES.filter(wn=>project.walls[wn].type!=='open').map(wn=>{
+  return <>{WALL_NAMES.filter(wn=>project.walls[wn].type!=='open'&&!skip?.has(wn)).map(wn=>{
     const f=wallFrame(wn,project),L=m(f.length),T=m(wallThickness(project,wn))
     const [ja,jb]=f.ax?(['left','right'] as WallName[]):(['top','bottom'] as WallName[])
     const a=-m(wallInset(project,ja)),b=L+m(wallInset(project,jb)),mid=(a+b)/2,len=b-a
@@ -662,7 +667,7 @@ function Crown({project,spec}:{project:Project;spec:{crownColor:string;crownSize
     return <group key={wn}>{strip(sz*.55,sz*.5,H-sz*.75,'low')}{strip(sz,sz*.5,H-sz*.25,'up')}</group>
   })}</>
 }
-function Wall({wall,project,color,opacity,holes,finish,onPick,picked}:{wall:WallName;project:Project;color:string;opacity:number;holes:Hole[];finish?:WallFinish;onPick?:()=>void;picked?:boolean}) {
+function Wall({wall,project,color,opacity,holes,finish,onPick,picked,cut}:{cut?:boolean;wall:WallName;project:Project;color:string;opacity:number;holes:Hole[];finish?:WallFinish;onPick?:()=>void;picked?:boolean}) {
   const spec=project.walls[wall]
   if(spec.type==='open')return null
   const f=wallFrame(wall,project), L=m(f.length), H=m(project.room.ceiling), T=m(wallThickness(project,wall))
@@ -674,6 +679,7 @@ function Wall({wall,project,color,opacity,holes,finish,onPick,picked}:{wall:Wall
     const a=a0===0?a0-extA:a0, b=b0===L?b0+extB:b0, mid=(a+b)/2, len=b-a, hh=y1-y0
     return {pos:[m(f.ox)-W/2+f.ax*mid+f.nx*inset, y0+hh/2, m(f.oy)-D/2+f.ay*mid+f.ny*inset] as [number,number,number], size:(f.ax?[len,hh,depth]:[depth,hh,len]) as [number,number,number], len}
   }
+  if(cut){const g=place(0,L,0,.3,T);return <Box size={g.size} position={g.pos} color={color}/>} // cutaway: only a low skirt remains
   if(spec.type==='glass'){
     const fc=FRAME_HEX[spec.frame], frameT=spec.frame==='none'?0:.045
     return <>{pieces.map((p,i)=>{
@@ -812,7 +818,7 @@ function OutdoorGround({project}:{project:Project}) {
   // Sits 3 cm below the interior floor so it never intersects the room's flooring.
   return <mesh rotation={[-Math.PI/2,0,0]} position={[cx,-.03,cz]} receiveShadow><planeGeometry args={[m(ext.right-ext.left),m(ext.bottom-ext.top)]}/><meshStandardMaterial map={tex} roughness={1}/></mesh>
 }
-export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDoors={},onToggleDoor,onToggleAll,edit}:{project:Project;furniture:Furniture[];mode:CameraView;resetKey?:number;onReset?:()=>void;openDoors?:Record<string,boolean>;onToggleDoor?:(id:string)=>void;onToggleAll?:()=>void;edit?:Edit3D}) {
+export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDoors={},onToggleDoor,onToggleAll,edit,wallView='solid'}:{project:Project;furniture:Furniture[];mode:CameraView;resetKey?:number;onReset?:()=>void;openDoors?:Record<string,boolean>;onToggleDoor?:(id:string)=>void;onToggleAll?:()=>void;edit?:Edit3D;wallView?:WallView}) {
   const W=project.room.width, D=project.room.depth
   const w=m(W),d=m(D)
   const {doors,windows,ac}=project
@@ -833,7 +839,9 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
   const front=frontWall(project)
   // Walls nearest the outside cameras are see-through so the room stays visible;
   // standing inside, every wall is solid. From outside, the wall you face is see-through.
-  const opacityFor=(wall:WallName)=>mode==='inside'?1:mode==='exterior'?(wall===front?.18:1):(wall==='right'||wall==='bottom')?.18:1
+  // Walls are solid unless the user chose Cutaway / Transparent in Room settings.
+  const cut=new Set<WallName>(wallView==='cutaway'&&mode!=='inside'?(mode==='exterior'?[front]:['right','bottom'] as WallName[]):[])
+  const opacityFor=()=>wallView==='transparent'?.2:1
   const h=m(project.room.ceiling)
   const at=(wall:WallName,along:number,inward:number)=>{const f=wallFrame(wall,project);return {x:m(f.ox+f.ax*along+f.nx*inward)-w/2,z:m(f.oy+f.ay*along+f.ny*inward)-d/2,rotY:f.ax?0:Math.PI/2}}
   const outdoorOn=!!exterior(project)
@@ -857,16 +865,16 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
       {outdoorOn&&<fog attach="fog" args={['#dde7ea',Math.max(w,d)*3,Math.max(w,d)*7]}/>}
       <ambientLight intensity={outdoorOn?.55:.5}/><hemisphereLight args={[outdoorOn?'#eef6ff':'#fffdf8',outdoorOn?'#8f9a7a':'#a8a191',outdoorOn?1:.85]}/>
       {mode==='inside'&&<mesh rotation={[Math.PI/2,0,0]} position={[0,h,0]}><planeGeometry args={[w+.1,d+.1]}/><meshStandardMaterial color={ceilingSpec.color} map={ceilTex??undefined} roughness={ceilingSpec.material==='satin'?.4:.95}/></mesh>}
-      {appearance.ceiling?.crown&&<Crown project={project} spec={ceilingSpec}/>}
+      {appearance.ceiling?.crown&&<Crown project={project} spec={ceilingSpec} skip={cut}/>}
       <directionalLight position={[-w*.6,Math.max(w,d)*1.2+3,d*.8]} intensity={outdoorOn?2.6:2.3} color="#fff6ea" castShadow shadow-mapSize={COARSE?[1024,1024]:[2048,2048]} shadow-bias={-.0004} shadow-normalBias={.02} shadow-camera-near={.5} shadow-camera-far={Math.max(w,d)*4+12} shadow-camera-left={-Math.max(4,w*.75)} shadow-camera-right={Math.max(4,w*.75)} shadow-camera-top={Math.max(4,d*.75)} shadow-camera-bottom={-Math.max(4,d*.75)}/>
       <directionalLight position={[w*.8,2.4,d*1.2]} intensity={.4} color="#eef3ff"/>
       <pointLight position={[0,h-.25,0]} intensity={.5} distance={Math.max(w,d)*1.6} decay={1.6} color="#fff1dc"/>
       <OutdoorGround project={project}/>
       <Box size={[w+.09,.09,d+.09]} position={[0,-.047,0]} color="#d9d6cf" />
       <mesh rotation={[-Math.PI/2,0,0]} position={[0,.001,0]} receiveShadow><planeGeometry args={[w,d]}/><meshStandardMaterial map={floorTex} roughness={floorPresets[floor.material].kind==='marble'||floorPresets[floor.material].kind==='tile'?.45:.75}/></mesh>
-      {WALL_NAMES.map(wall=><Wall key={wall} wall={wall} project={project} color={appearance.walls[wall]} opacity={opacityFor(wall)} holes={holes(wall)} finish={appearance.finish?.[wall]} picked={edit?.pickedWall===wall} onPick={edit?.enabled?()=>{edit.onSelect(null);edit.onPickWall(wall)}:undefined}/>)}
-      {windows.filter(win=>win.arch).map(win=>{const c=at(win.wall,win.start+win.width/2,0);return <group key={win.id} position={[c.x,0,c.z]} rotation={[0,c.rotY,0]}><ArchWindow3D win={win} wallColor={appearance.walls[win.wall]} T={m(wallThickness(project,win.wall))}/></group>})}
-      {windows.filter(win=>!win.arch).map(win=>{const c=at(win.wall,win.start+win.width/2,0), ww=m(win.width), wh=m(win.height), sill=m(win.sill), T=m(wallThickness(project,win.wall))
+      {WALL_NAMES.map(wall=><Wall key={wall} wall={wall} project={project} color={appearance.walls[wall]} opacity={opacityFor()} cut={cut.has(wall)} holes={holes(wall)} finish={appearance.finish?.[wall]} picked={edit?.pickedWall===wall} onPick={edit?.enabled?()=>{edit.onSelect(null);edit.onPickWall(wall)}:undefined}/>)}
+      {windows.filter(win=>win.arch&&!cut.has(win.wall)).map(win=>{const c=at(win.wall,win.start+win.width/2,0);return <group key={win.id} position={[c.x,0,c.z]} rotation={[0,c.rotY,0]}><ArchWindow3D win={win} wallColor={appearance.walls[win.wall]} T={m(wallThickness(project,win.wall))}/></group>})}
+      {windows.filter(win=>!win.arch&&!cut.has(win.wall)).map(win=>{const c=at(win.wall,win.start+win.width/2,0), ww=m(win.width), wh=m(win.height), sill=m(win.sill), T=m(wallThickness(project,win.wall))
         return <group key={win.id} position={[c.x,sill+wh/2,c.z]} rotation={[0,c.rotY,0]}>
           <mesh><boxGeometry args={[ww,wh,.012]}/><meshPhysicalMaterial color="#cfe7ee" transparent opacity={.25} roughness={.05} clearcoat={1} depthWrite={false}/></mesh>
           {[-1,1].map(s=><Box key={s} size={[.04,wh,Math.max(.05,T*.8)]} position={[s*(ww/2-.02),0,0]} color="#f6f7f3"/>)}
@@ -874,16 +882,16 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
           <Box size={[ww,.04,Math.max(.08,T*1.3)]} position={[0,-wh/2+.02,0]} color="#f6f7f3"/>
           <Box size={[.03,wh,.05]} position={[0,0,0]} color="#f6f7f3"/>
         </group>})}
-      {doors.map(dr=>dr.kind==='sliding'
+      {doors.filter(dr=>!cut.has(dr.wall)).map(dr=>dr.kind==='sliding'
         ?<SlidingDoor key={dr.id} project={project} door={dr} open={!!openDoors[dr.id]} onToggle={()=>onToggleDoor?.(dr.id)}/>
         :<DoorAssembly key={dr.id} project={project} door={dr} open={!!openDoors[dr.id]} onToggle={()=>onToggleDoor?.(dr.id)}/>)}
-      {ac&&(()=>{const c=at(ac.wall,ac.start+ac.width/2,wallInset(project,ac.wall)+11);return <group position={[c.x,m(ac.mount+ac.height/2),c.z]} rotation={[0,c.rotY,0]}>
+      {ac&&!cut.has(ac.wall)&&(()=>{const c=at(ac.wall,ac.start+ac.width/2,wallInset(project,ac.wall)+11);return <group position={[c.x,m(ac.mount+ac.height/2),c.z]} rotation={[0,c.rotY,0]}>
         <Box size={[m(ac.width),m(ac.height),.2]} position={[0,0,0]} color="#f2efe8" roughness={.5}/>
         <Box size={[m(ac.width)*.9,.012,.02]} position={[0,-m(ac.height)/2+.03,(ac.wall==='top'||ac.wall==='left'?1:-1)*.1]} color="#c9c5bc"/>
       </group>})()}
       {edit&&<EditorBridge edit={edit} project={project} furniture={furniture} apiRef={api}/>}
       {edit&&<Selection3D edit={edit} project={project} furniture={furniture} ceilingM={h} apiRef={api}/>}
-      {furniture.map(item=><SceneFurniture key={item.id} item={item} roomWidth={W} roomDepth={D} sceneKey={sceneKey} supportHeight={furniture.find(f=>f.id===item.supportId)?.height??0} hasMonitor={furniture.some(f=>f.kind==='monitor'&&f.supportId===item.id)} ceilingM={h} real={realLights.has(item.id)} onGrab={edit?.enabled?e=>{if(e.pointerType==='mouse'&&e.button!==0)return;e.stopPropagation();const was=selIds.has(item.id);if(edit.selectedId!==item.id){edit.onSelect(item.id);edit.onPickWall(null)}if(edit.mode==='move'&&(was||!edit.coarse))api.current?.begin(e,item)}:undefined}/>)}
+      {furniture.map(item=><SceneFurniture key={item.id} item={item} roomWidth={W} roomDepth={D} sceneKey={sceneKey} supportHeight={furniture.find(f=>f.id===item.supportId)?.height??0} hasMonitor={furniture.some(f=>f.kind==='monitor'&&f.supportId===item.id)} ceilingM={h} real={realLights.has(item.id)} onGrab={edit?.enabled?e=>{if(e.pointerType==='mouse'&&e.button!==0)return;if(selIds.has(item.id)&&edit.mode==='move'){e.stopPropagation();api.current?.begin(e,item)}}:undefined} onPick={edit?.enabled?e=>{if(e.delta>6)return;e.stopPropagation();edit.onPickItem(item.id)}:undefined}/>)}
       <CameraRig view={mode} w={w} d={d} h={h} resetKey={resetKey} front={front} roomId={project.id}/>
       <OrbitControls makeDefault enableDamping dampingFactor={.09} rotateSpeed={mode==='inside'?.45:.75} zoomSpeed={.9} panSpeed={.85} screenSpacePanning enablePan={mode!=='inside'} enableZoom={mode!=='inside'}/>
     </Canvas>

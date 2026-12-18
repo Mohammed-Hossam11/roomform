@@ -85,31 +85,41 @@ export function buildActualBedroom(): Project {
     for (let i = 0; i < doors; i++) part(g, { section: name, name: `Upper Door ${i + 1}`, role: 'door', x: x0 + 2 + dw * (i + .5), y: yWall - 47.5, w: dw - .6, d: 2.5, h: 66.5, lift: 170.5, color: NAVY, side: i % 2 ? 'l' : 'r' })
     part(g, { section: name, name: 'Top Items', role: 'clutter', x: cx, y: yWall - 24, w: Math.min(w - 20, 150), d: 30, h: 14, lift: 238 })
   }
-  tower('West Shelving Unit', 4.5, 125, 2)
-  tower('East Shelving Unit', 335, 515.5, 3)
+  // Along the bottom wall, left to right: DESK -> BED -> DESK -> BED (widths 152 + 100 + 152 + 100 = 504 of 511 cm).
+  const DW = 152, BW = 100, X = { d1: 4.5, b1: 4.5 + DW, d2: 4.5 + DW + BW, b2: 4.5 + 2 * DW + BW }
+  const mid = (x0: number, w: number) => x0 + w / 2
+  tower('West Shelving Unit', X.b1, X.b1 + BW, 2)
+  tower('East Shelving Unit', X.b2, X.b2 + BW, 2)
+  const bridge = (S: string, x0: number) => {
+    // cupboards over the desk join the shelving towers into one continuous unit, as in the photos
+    const g = group(), cx = mid(x0, DW)
+    part(g, { section: S, name: 'Cabinet', role: 'carcass', x: cx, y: yWall - 24, w: DW, d: 46, h: 68, lift: 170 })
+    part(g, { section: S, name: 'Centre Door', role: 'door', x: cx, y: yWall - 47.5, w: 70, d: 2.5, h: 66.5, lift: 170.5, color: NAVY, side: 'r' })
+    part(g, { section: S, name: 'Cubby Items Left', role: 'clutter', x: cx - 52, y: yWall - 24, w: 36, d: 30, h: 22, lift: 172 })
+    part(g, { section: S, name: 'Cubby Items Right', role: 'clutter', x: cx + 52, y: yWall - 24, w: 36, d: 30, h: 22, lift: 172 })
+    part(g, { section: S, name: 'Top Items', role: 'clutter', x: cx, y: yWall - 24, w: 120, d: 30, h: 14, lift: 238 })
+  }
+  bridge('Desk 1 Overhead Unit', X.d1); bridge('Desk 2 Overhead Unit', X.d2)
+  const bed = (name: string, x0: number, bedding: NonNullable<Furniture['bedding']>) => {
+    items.push({ ...newFurniture('bed', mid(x0, BW), yWall - 90), name, width: BW, depth: 180, height: 50, rotation: 180, color: '#a9743a', material: 'walnut', bedding })
+  }
+  bed('Bed 1 (left)', X.b1, { sheet: '#1e3150', blanket: '#b3252f', pillow: '#f1eee6' })
+  bed('Bed 2 (right)', X.b2, { sheet: '#1e3a6e', blanket: '#2c4f8f', pillow: '#c8323a', throw: '#7ed3c9' })
+  const deskUnit = (name: string, x0: number) => {
+    const cx = mid(x0, DW)
+    const desk = { ...newFurniture('desk', cx, yWall - 30), name, width: DW, depth: 60, height: 75, rotation: 180, color: '#8a5a2b', material: 'walnut' as const }
+    items.push(desk)
+    part(null, { section: name, name: 'Glass Top', role: 'glass-top', x: cx, y: yWall - 30, w: DW, d: 60, h: 1.2, lift: 75, color: '#27425c', rotation: 180 })
+    return { desk, cx }
+  }
+  const d1 = deskUnit('Desk 1 (left)', X.d1), d2 = deskUnit('Desk 2', X.d2)
+  items.push({ ...newFurniture('monitor', d1.cx - 20, yWall - 38), name: 'Monitor', width: 50, depth: 18, height: 40, rotation: 180, supportId: d1.desk.id })
+  items.push({ ...newFurniture('gaming', d1.cx, 222), name: 'Desk Chair', width: 62, depth: 62, height: 110, rotation: 0, color: '#25272c', accent: '#3d4046' })
+  items.push({ ...newFurniture('chair', d2.cx, 232), name: 'Desk 2 Chair', width: 46, depth: 46, height: 85, rotation: 0, color: '#25272c', material: 'black' })
   {
     const g = group()
-    for (let i = 0; i < 4; i++) part(g, { section: 'Plastic Drawers', name: `Drawer ${i + 1}`, role: 'drawer', x: 366, y: yWall - 20, w: 52, d: 36, h: 17, lift: i * 18, color: '#e9e1c9' })
+    for (let i = 0; i < 4; i++) part(g, { section: 'Plastic Drawers', name: `Drawer ${i + 1}`, role: 'drawer', x: d2.cx + 45, y: yWall - 20, w: 52, d: 36, h: 17, lift: 77 + i * 18, color: '#e9e1c9' })
   }
-  {
-    // The shelving is one continuous unit over both beds and the desk: a bridge of cupboards joins the two towers.
-    const g = group(), x0 = 125, x1 = 335, w = x1 - x0, cx = (x0 + x1) / 2, S = 'Desk Overhead Unit'
-    part(g, { section: S, name: 'Cabinet', role: 'carcass', x: cx, y: yWall - 24, w, d: 46, h: 68, lift: 170 })
-    part(g, { section: S, name: 'Centre Door', role: 'door', x: cx, y: yWall - 47.5, w: 70, d: 2.5, h: 66.5, lift: 170.5, color: NAVY, side: 'r' })
-    part(g, { section: S, name: 'Cubby Items Left', role: 'clutter', x: cx - 70, y: yWall - 24, w: 60, d: 30, h: 22, lift: 172 })
-    part(g, { section: S, name: 'Cubby Items Right', role: 'clutter', x: cx + 70, y: yWall - 24, w: 60, d: 30, h: 22, lift: 172 })
-    part(g, { section: S, name: 'Top Items', role: 'clutter', x: cx, y: yWall - 24, w: 140, d: 30, h: 14, lift: 238 })
-  }
-  const bed = (name: string, x: number, bedding: NonNullable<Furniture['bedding']>) => {
-    items.push({ ...newFurniture('bed', x, yWall - 90), name, width: 100, depth: 180, height: 50, rotation: 180, color: '#a9743a', material: 'walnut', bedding })
-  }
-  bed('West Single Bed', 54.5, { sheet: '#1e3150', blanket: '#b3252f', pillow: '#f1eee6' })
-  bed('East Single Bed', 465.5, { sheet: '#1e3a6e', blanket: '#2c4f8f', pillow: '#c8323a', throw: '#7ed3c9' })
-  const desk = { ...newFurniture('desk', 230, yWall - 30), name: 'Study Desk', width: 200, depth: 60, height: 75, rotation: 180, color: '#8a5a2b', material: 'walnut' as const }
-  items.push(desk)
-  part(null, { section: 'Study Desk', name: 'Glass Top', role: 'glass-top', x: 230, y: yWall - 30, w: 200, d: 60, h: 1.2, lift: 75, color: '#27425c', rotation: 180 })
-  items.push({ ...newFurniture('monitor', 215, yWall - 38), name: 'Monitor', width: 50, depth: 18, height: 40, rotation: 180, supportId: desk.id })
-  items.push({ ...newFurniture('gaming', 225, 222), name: 'Desk Chair', width: 62, depth: 62, height: 110, rotation: 0, color: '#25272c', accent: '#3d4046' })
 
   // ------------------------------------------------------------------ other belongings
   part(null, { section: 'Garment Steamer', name: 'Steamer', role: 'steamer', x: 47, y: 100, w: 45, d: 25, h: 150, rotation: 0 })

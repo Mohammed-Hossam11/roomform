@@ -26,6 +26,7 @@ export type Edit3D = {
   coarse: boolean
   pickedWall: WallName | null
   onSelect: (id: string | null) => void
+  onPickItem: (id: string) => void
   onMove: (item: Furniture) => void
   onMoveMany: (items: Furniture[]) => void
   onCommit: () => void
@@ -127,13 +128,14 @@ export function Selection3D({ edit, project, furniture, ceilingM, apiRef }: { ed
       <Outline w={m(f.width)} h={Math.max(.02, circ ? .02 : m(f.height))} d={m(f.depth)} y={y} color={color} />
     </group>
   }
+  const whole = members.length > 1 && !!sel.part && sel.id === members[0].id // the group itself is selected, not one of its parts
   const resizable = edit.mode === 'resize' && members.length === 1 && sel.mount !== 'wall' && !isCeilingKind(sel.kind) && !isArtKind(sel.kind)
   const r = edit.coarse ? .11 : .07
   return <group>
-    <group ref={pulse}>{box(sel, LINE)}</group>
+    {!whole && <group ref={pulse}>{box(sel, LINE)}</group>}
     {members.length > 1 && (() => {
       const u = unionBounds(members), top = Math.max(...members.map(f => baseY(f, supportOf(f), ceilingM) + m(f.height)))
-      return <group position={[m((u.minX + u.maxX) / 2 - W / 2), 0, m((u.minY + u.maxY) / 2 - D / 2)]}><Outline w={m(u.maxX - u.minX)} h={top} d={m(u.maxY - u.minY)} y={0} color={GROUP_LINE} /></group>
+      return <group position={[m((u.minX + u.maxX) / 2 - W / 2), 0, m((u.minY + u.maxY) / 2 - D / 2)]}><Outline w={m(u.maxX - u.minX)} h={top} d={m(u.maxY - u.minY)} y={0} color={whole ? LINE : GROUP_LINE} /></group>
     })()}
     {resizable && <group position={at(sel)} rotation={[0, -sel.rotation * Math.PI / 180, 0]}>
       {([[-1, -1], [1, -1], [-1, 1], [1, 1]] as const).map(([sx, sy]) =>

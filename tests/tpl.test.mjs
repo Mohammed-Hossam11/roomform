@@ -28,7 +28,7 @@ import { freshCopy } from '../src/model.ts'
 
 test('3D drag placement never leaves the room and keeps groups together', () => {
   const p = buildActualBedroom(), all = p.layouts[0].furniture
-  const bed = all.find(f => f.name === 'East Single Bed')
+  const bed = all.find(f => f.name === 'Bed 2 (right)')
   const res = moveTo(bed, [bed], all, p, { x: 5000, y: 100 }, true)
   assert.ok(res && res[0].x + res[0].width / 2 <= p.room.width, 'bed stays inside the right wall')
   const door = all.find(f => f.part?.role === 'door' && f.groupId)
@@ -40,7 +40,7 @@ test('3D drag placement never leaves the room and keeps groups together', () => 
 
 test('3D corner resize keeps the opposite corner fixed and stops at walls', () => {
   const p = buildActualBedroom(), all = p.layouts[0].furniture
-  const bed = all.find(f => f.name === 'East Single Bed')
+  const bed = all.find(f => f.name === 'Bed 2 (right)')
   const rs = resizeStart(bed, 1, 1)
   const out = resizeTo(rs, bed, p, { x: 9000, y: 9000 }, true, false)
   assert.ok(out && out.x + out.width / 2 <= p.room.width + 0.01 && out.y + out.depth / 2 <= p.room.depth + 0.01)
@@ -55,4 +55,13 @@ test('a duplicated template room is an independent copy (not the template origin
   assert.equal(c.layouts[0].furniture.length, p.layouts[0].furniture.length)
   assert.equal(new Set(c.layouts[0].furniture.map(f => f.id)).size, c.layouts[0].furniture.length)
   assert.ok(c.layouts[0].furniture.filter(f => f.groupId).every(f => !p.layouts[0].furniture.some(o => o.groupId === f.groupId)), 'group ids are remapped')
+})
+
+test('bottom wall order is DESK -> BED -> DESK -> BED, inside the room, no overlaps', () => {
+  const p = buildActualBedroom(), all = p.layouts[0].furniture
+  const row = all.filter(f => (f.kind === 'desk' || f.kind === 'bed')).sort((a, b) => a.x - b.x)
+  assert.deepEqual(row.map(f => f.kind), ['desk', 'bed', 'desk', 'bed'])
+  for (let i = 1; i < row.length; i++) assert.ok(row[i - 1].x + row[i - 1].width / 2 <= row[i].x - row[i].width / 2 + 0.01, 'units do not overlap')
+  assert.ok(row[0].x - row[0].width / 2 >= 0 && row[3].x + row[3].width / 2 <= p.room.width)
+  assert.equal(p.doors[0].start, 368); assert.equal(p.doors[0].width, 90)
 })
