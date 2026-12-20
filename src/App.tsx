@@ -3,12 +3,13 @@ import { MoreHorizontal, Fan, LampCeiling, Shirt, Target, Armchair, Circle, Menu
 import FloorPlan from './FloorPlan'
 import { anyDialogOpen, Modal, NumberField, Segmented, Toast, useDialogs } from './ui'
 type AddOptions={width:number;depth:number;height:number;rugShape?:'rectangle'|'circle';mount?:MirrorMount;chaise?:'left'|'right';armDepth?:number}
+import type { GeneratedContent } from './draft/GenerateRoom'
 import type { CameraView, WallView } from './Room3D'
 import { clone, onMediaChange } from './compat'
 import { AppErrorBoundary } from './ErrorBoundary'
 import Home from './Home'
 import { OnboardingTour, SPLASH_THIS_LOAD, WelcomeInvite, WelcomeSplash, readOnboarding, writeOnboarding, type OnboardingStatus } from './Onboarding'
-import { activeLayout, activeRoom, catalog, catalogEntry, presetKey, CATEGORIES, frameColors, isMirrorKind, lugoColors, lugoFabrics, mirrorDepth, mirrorSpecs, woodFinishes, type LugoFabric, type MirrorMount, createRoom, defaultAppearance, floorPresets, freshCopy, gamingPresets, isOutdoorKind, loadStudio, newFurniture, normalizeProject, normalizeStudio, palette, ROOM_LIMITS, rugColors, saveStudio, uid, wallPresets, type FloorMaterial, type Furniture, type FurnitureKind, type Material, type Door, type WindowSpec, type Project, type RoomType, type Studio, type WallName, type WallType } from './model'
+import { activeLayout, activeRoom, catalog, catalogEntry, presetKey, CATEGORIES, frameColors, isMirrorKind, lugoColors, lugoFabrics, mirrorDepth, mirrorSpecs, woodFinishes, type LugoFabric, type MirrorMount, createRoom, defaultAppearance, floorPresets, freshCopy, gamingPresets, isOutdoorKind, loadStudio, newFurniture, normalizeProject, normalizeStudio, palette, ROOM_LIMITS, rugColors, saveStudio, uid, wallPresets, type FloorMaterial, type Furniture, type FurnitureKind, type Material, type Project, type RoomType, type Studio, type WallName, type WallType } from './model'
 import { topOf, attachedTo, hostOf, canSupport, clampInside, doorBlocked, isLShape, lArm, findSupport, followSupport, isEligibleSupport, mountNearest, mountOnWall, nextWall, wallFrame, fitOpenings, inside, isSolid, openingIssues, overlaps, placeNear, resizeRoom, warnings } from './geometry'
 import { generateIdeas } from './generator'
 import { isComplexKind, type Resolved } from './placement'
@@ -22,6 +23,7 @@ import type { MeasureMode } from './measure'
 import { LibraryPreview } from './PlanArt'
 import { buildLux, cornerSize, LUX_DEFAULTS, luxColumn, luxMirror, luxOf, luxSections, luxStyleOf, relayoutLux } from './wardrobe'
 import type { LuxStyle } from './model'
+import PolygonStructure, { checkPolygonStructure } from './PolygonStructure'
 import { fromCm, NewRoomModal, RoomsPanel, RoomStructure, toCm, type Unit } from './Rooms'
 import { floorDataUrl } from './textures'
 import { buildHaven, chaiseSide, officialHavenColors, clampGroup, fabricNames, groupOf, groupSize, havenColors, hvOf, mirrorGroup, resizeModule, rotateGroup, sameGroup, scaleGroup, translate, unionBounds, type Arrangement, type Fabric } from './sofa'
@@ -32,6 +34,7 @@ const LIB_KEY='roomform-library'
 const readLib=():LibPrefs=>{const d:LibPrefs={fav:[],recent:[],open:['Beds & Bedroom']};try{const v=JSON.parse(localStorage.getItem(LIB_KEY)||'{}');return{fav:Array.isArray(v.fav)?v.fav:d.fav,recent:Array.isArray(v.recent)?v.recent:d.recent,open:Array.isArray(v.open)?v.open:d.open}}catch{return d}}
 const dimText=(c:{kind:FurnitureKind;width:number;depth:number;height:number})=>c.kind==='mirror-round'?`⌀ ${c.width} cm`:c.kind==='halo-table'?`⌀ ${c.width} × ${c.height} cm`:c.kind.startsWith('mirror-')||isArtKind(c.kind)?`${c.width} × ${c.height} cm`:c.kind==='rug'?`${c.width} × ${c.depth} cm`:`${c.width} × ${c.depth} × ${c.height} cm`
 const Draft = lazy(() => import('./Draft'))
+const ModelExport = lazy(() => import('./ModelExport'))
 const Room3D = lazy(() => import('./Room3D'))
 const copy=(p:Project):Project=>clone(p)
 const WALLS:WallName[]=['top','right','bottom','left']
@@ -211,6 +214,7 @@ export default function App() {
   const [selectedId,setSelectedId]=useState<string|null>(null)
   const [editMode,setEditMode]=useState<'move'|'resize'>('move')
   useEffect(()=>{setEditMode('move')},[selectedId,project.id])
+  const [modelExportOpen,setModelExportOpen]=useState(false)
   const [view,setView]=useState<'2d'|'3d'>('2d'), [camera,setCamera]=useState<CameraView>('overview'),[viewReset,setViewReset]=useState(0),[openDoors,setOpenDoors]=useState<Record<string,boolean>>({})
   const [grid,setGrid]=useState(true),[snap,setSnap]=useState(true)
   const isCoarse=typeof window!=='undefined'&&window.matchMedia('(pointer: coarse)').matches
@@ -489,11 +493,16 @@ export default function App() {
   const generate=()=>{const result=generateIdeas(project);if(result.layouts.length)update(d=>{d.layouts.push(...result.layouts);d.activeLayoutId=result.layouts[0].id});setSelectedId(null);setNotice(result.error??`Created ${result.layouts.length} distinct layout ideas.`)}
   // ---- rooms
   const openRoom=(id:string)=>{setStudio(s=>({...s,activeRoomId:id}));setRoomsOpen(false);setHome(false);setView('2d')}
-  const createNewRoom=(name:string,type:RoomType,dims:Project['room'],extra?:{doors:Door[];windows:WindowSpec[];furniture:Furniture[]})=>{
+  const createNewRoom=(name:string,type:RoomType,dims:Project['room'],extra?:GeneratedContent)=>{
     const room=createRoom(name,type,dims)
-    if(extra){room.doors=extra.doors;room.windows=extra.windows;if(extra.furniture.length)room.layouts[0].furniture=extra.furniture}
+    if(extra){
+      room.doors=extra.doors;room.windows=extra.windows;room.annotations=extra.annotations
+      room.layouts[0].furniture=extra.furniture
+      if(dims.boundary){room.outdoor.visible=false;room.walls.bottom={type:'solid',thickness:9,frame:'black'}}
+      const error=fitOpenings(room);if(error)return error
+    }
     setStudio(s=>({...s,rooms:isNew?[room]:[...s.rooms,room],activeRoomId:room.id,updatedAt:Date.now()}))
-    setIsNew(false);setHome(false);setRoomsOpen(false);setView('2d');setNotice(`Created “${name}”. Your other rooms are unchanged.`);return null
+    setIsNew(false);setHome(false);setRoomsOpen(false);setView(extra?'3d':'2d');if(extra){setCamera('overview');setOpenDoors({});setPrefs(p=>({...p,wallView:'solid'}))};setNotice(`Created “${name}”.`);return null
   }
   /** One-click template: adds the real bedroom once; a second click just opens it. */
   const addActualBedroom=()=>{
@@ -637,9 +646,9 @@ export default function App() {
     const width=toCm(Number(roomDraft.width),unit),depth=toCm(Number(roomDraft.depth),unit),ceiling=toCm(Number(roomDraft.ceiling),unit)
     const {min,max,ceilingMin,ceilingMax}=ROOM_LIMITS
     if(![width,depth,ceiling].every(Number.isFinite)){setRoomError('Enter numbers for every dimension.');return}
-    if(width<min||width>max||depth<min||depth>max){setRoomError(`Width and depth must be between ${min} and ${max} cm.`);return}
+    if(!project.room.boundary&&(width<min||width>max||depth<min||depth>max)){setRoomError(`Width and depth must be between ${min} and ${max} cm.`);return}
     if(ceiling<ceilingMin||ceiling>ceilingMax){setRoomError(`Ceiling height must be between ${ceilingMin} and ${ceilingMax} cm.`);return}
-    const res=resizeRoom(project,{width,depth,ceiling})
+    const res=resizeRoom(project,{width:project.room.boundary?RW:width,depth:project.room.boundary?RD:depth,ceiling})
     if('error' in res){setRoomError(res.error);return}
     setRoomError('')
     if(res.overlapping.length){setRoomConfirm(res);return}
@@ -649,7 +658,7 @@ export default function App() {
   /** Walls/outdoor changes alter the usable area: re-place furniture in every design. */
   const applyStructural=(fn:(d:Project)=>void)=>{
     const draft=copy(project);fn(draft)
-    const err=fitOpenings(draft); if(err){setNotice(err);return}
+    const err=checkPolygonStructure(draft)??fitOpenings(draft); if(err){setNotice(err);return}
     const res=resizeRoom(draft,draft.room)
     if('error' in res){setNotice(res.error);return}
     if(res.overlapping.length){setRoomConfirm(res);return}
@@ -727,7 +736,7 @@ export default function App() {
         <button className="top-text-button" onClick={save}><Save size={16}/> Save</button>
         <div className="view-switch"><button className={view==='2d'?'active':''} onClick={()=>setView('2d')}><LayoutGrid size={16}/> 2D</button><button className={view==='3d'?'active':''} onClick={()=>setView('3d')}><View size={16}/> 3D</button></div>
         <div className="export-wrap"><button className="top-text-button" onClick={()=>setHelpMenu(v=>!v)} aria-expanded={helpMenu} aria-haspopup="menu"><CircleHelp size={16}/> Help</button>{helpMenu&&<><button className="home-menu-dismiss" aria-label="Close help menu" onClick={()=>setHelpMenu(false)}/><div className="export-menu help-menu" role="menu"><span className="menu-label">Help</span><button role="menuitem" onClick={replayTour}><Compass size={14}/> Replay introduction</button></div></>}</div>
-        <div className="export-wrap"><button className="primary-button" onClick={()=>setShowExport(v=>!v)}><Download size={16}/> Export <ChevronDown size={14}/></button>{showExport&&<div className="export-menu"><span className="menu-label">Export</span><button onClick={()=>exportAction('2d')}>Image (plan, dimensions or 3D)…</button><button onClick={()=>exportAction('room')}>Current room as JSON</button><button onClick={()=>exportAction('project')}>Entire project as JSON</button><hr/><span className="menu-label">Import (adds copies)</span><button onClick={()=>startImport('design')}><Upload size={14}/> Import design</button><button onClick={()=>startImport('room')}><Upload size={14}/> Import room</button><button onClick={()=>startImport('project')}><Upload size={14}/> Import complete project</button></div>}</div>
+        <div className="export-wrap"><button className="primary-button" onClick={()=>setShowExport(v=>!v)}><Download size={16}/> Export <ChevronDown size={14}/></button>{showExport&&<div className="export-menu"><span className="menu-label">Export</span><button onClick={()=>exportAction('2d')}>Image (plan, dimensions or 3D)…</button><button onClick={()=>{setShowExport(false);setModelExportOpen(true)}}>3D model…</button><button onClick={()=>exportAction('room')}>Current room as JSON</button><button onClick={()=>exportAction('project')}>Entire project as JSON</button><hr/><span className="menu-label">Import (adds copies)</span><button onClick={()=>startImport('design')}><Upload size={14}/> Import design</button><button onClick={()=>startImport('room')}><Upload size={14}/> Import room</button><button onClick={()=>startImport('project')}><Upload size={14}/> Import complete project</button></div>}</div>
       </div>
     </header>
     <div className="workspace">
@@ -878,7 +887,7 @@ export default function App() {
           <div className="room-dims">
             <div className="room-dims-head"><LayoutGrid size={17}/><strong>Room Dimensions</strong><span className="unit-toggle"><Segmented value={unit} options={[{value:'cm',label:'cm'},{value:'m',label:'m'}]} onChange={setUnit}/></span></div>
             <form className="room-dims-grid" onSubmit={e=>{e.preventDefault();applyRoom()}}>
-              {(['width','depth','ceiling'] as const).map(key=><label key={key} className="number-field"><span>{key==='ceiling'?'Ceiling':cap(key)}</span><div><input type="number" inputMode="decimal" value={roomDraft[key]} onChange={e=>{setRoomDraft(d=>({...d,[key]:e.target.value}));setRoomError('')}}/><small>{unit}</small></div></label>)}
+              {(project.room.boundary?(['ceiling'] as const):(['width','depth','ceiling'] as const)).map(key=><label key={key} className="number-field"><span>{key==='ceiling'?'Ceiling':cap(key)}</span><div><input type="number" inputMode="decimal" value={roomDraft[key]} onChange={e=>{setRoomDraft(d=>({...d,[key]:e.target.value}));setRoomError('')}}/><small>{unit}</small></div></label>)}
               {roomDirty&&<div className="room-dims-actions"><button type="button" className="ghost-button" onClick={()=>{setRoomDraft({width:String(fromCm(RW,unit)),depth:String(fromCm(RD,unit)),ceiling:String(fromCm(RC,unit))});setRoomError('')}}>Reset</button><button type="submit" className="primary-button small">Apply</button></div>}
             </form>
             {roomError&&<div className="inline-error"><CircleAlert size={15}/>{roomError}</div>}
@@ -890,7 +899,7 @@ export default function App() {
             </div>
             <small className="field-note">Doors, windows and glass walls keep their own transparency. Use Inside Room to look around with solid walls.</small>
           </div>
-          <RoomStructure project={project} unit={unit} onOpenings={updateOpenings} onWallType={changeWallType} onStructural={applyStructural}/>
+          {project.room.boundary?<PolygonStructure project={project} onOpenings={updateOpenings} onStructural={applyStructural}/>:<RoomStructure project={project} unit={unit} onOpenings={updateOpenings} onWallType={changeWallType} onStructural={applyStructural}/>}
         </div>}
         <div className="appearance-section"><div className="appearance-title"><Paintbrush size={18}/><div><strong>Room Appearance</strong><small>Saved for this design only</small></div></div>
           <div className="field-group"><h3>Walls</h3>
@@ -950,8 +959,10 @@ export default function App() {
       <button onClick={()=>{setView(v=>v==='2d'?'3d':'2d');setPanel(null)}}>{view==='2d'?<View size={20}/>:<LayoutGrid size={20}/>}<span>{view==='2d'?'3D view':'2D plan'}</span></button>
     </nav>}
     <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={importJson}/>
+    {modelExportOpen&&<Suspense fallback={null}><ModelExport project={project} selectedId={selectedId} onClose={()=>setModelExportOpen(false)}/></Suspense>}
     {exportOpen&&<ExportDialog project={project} prefs={prefs.export} onPrefs={e=>setPrefs(p=>({...p,export:e}))} onClose={()=>setExportOpen(false)}
       onDownload2D={async e=>{const ok=await export2D(project,{dimensions:e.kind==='dimensioned',include:e.include,detail:e.detail});if(ok)setNotice('Floor plan image downloaded.','success');else setNotice('The floor plan image could not be created.','error');return ok}}
+      onModel={()=>{setExportOpen(false);setModelExportOpen(true)}}
       onDownload3D={()=>{setExportOpen(false);if(view!=='3d'){setView('3d');setTimeout(()=>{if(!export3D(project))setNotice('Open the 3D view, then export again.','error')},1200)}else if(!export3D(project))setNotice('Open the 3D view before exporting its screenshot.','error')}}/>}
     {addDraft&&(()=>{const ce=catalogEntry(addDraft.kind,addDraft.presetId);return <AddFurnitureModal key={addDraft.presetId??addDraft.kind} kind={addDraft.kind} presetId={addDraft.presetId} roomName={project.name} maxSide={maxSide} ceiling={RC} preview={LibraryPreview({kind:addDraft.kind,color:ce.color,accent:ce.accent})??(()=>{const Icon=icons[addDraft.kind];return <Icon size={24} strokeWidth={1.6}/>})()} onAdd={addFromDraft} onPlace3D={o=>{startPlacement(addDraft.kind,addDraft.presetId,true,o);return null}} onClose={()=>setAddDraft(null)}/>})()}
     {sizeOpen&&selected&&selected.kind==='wardrobe-lux'&&grouped&&<LuxSizeModal sections={luxSections(luxSet)} maxSide={maxSide} ceiling={RC} onApply={updateLux} onClose={()=>setSizeOpen(false)}/>}

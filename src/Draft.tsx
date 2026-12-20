@@ -1,28 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Undo2, Redo2, Download, Home, MoreHorizontal, Maximize2, Minimize2, MousePointer2, Slash, Spline, RectangleHorizontal, Circle as CircleIcon, Ruler, Hand, DoorOpen, Type, Pencil, Eraser, Scissors, Copy, Trash2, RotateCw, Plus, Minus, ScanLine, ChevronLeft, ChevronRight, Check, SquareDashed, MoveDiagonal, Move, ListChecks, List as ListIcon } from 'lucide-react'
-import { Modal, Toast, useDialogs } from './ui'
-import { NewRoomModal } from './Rooms'
-import type { Door, Furniture, Project, RoomType, WindowSpec } from './model'
+import TextEditor from './draft/TextEditor'
+import { roomCandidates } from './draft/convert'
+import { constrain, conflictingRule, edgeAngle, type EdgeRef, type Rule } from './draft/cad'
+import { Toast, useDialogs } from './ui'
+import GenerateRoomDialog, { type GenerateRoom } from './draft/GenerateRoom'
 import Canvas, { type CanvasApi } from './draft/Canvas'
 import Keypad from './draft/Keypad'
 import { Settings, Summary, History, TypePicker } from './draft/Panels'
 import WardrobeViews from './draft/WardrobeViews'
 import ExportPanel from './draft/ExportPanel'
+import { parseDraftJson } from './draft/exporter'
 import { addCutout, addWardrobeAt, convertToPoly, groupEntities, joinLines, offsetEntity, presetFor, renameEntity, roundCorner, setLocked, splitEdge, toPoly } from './draft/edit'
-import { planRoom } from './draft/convert'
 import { dimItems } from './draft/dimsLayout'
-import { byId, cmToMm, formatMm, newDoc, PROJECT_TYPES, type Doc, type Point, type ProjectType, type Role, type Unit } from './draft/model'
-import { deleteEntities, duplicateEntities, measurables, mirrorEntity, rotateEntity, setMeasurement, type Measurable, type Result, type Target } from './draft/ops'
+import { byId, cmToMm, meas, uid, formatMm, newDoc, PROJECT_TYPES, type Doc, type Point, type ProjectType, type Role, type Text as Annotation, type Unit } from './draft/model'
+import { openingRemain, deleteEntities, duplicateEntities, measurables, mirrorEntity, rotateEntity, setMeasurement, type Measurable, type Result, type Target } from './draft/ops'
 import { loadDocs, loadPrefs, saveDocs, savePrefs, type Prefs } from './draft/store'
 import { PRIMARY, SECONDARY, TOOL_HINT, TOOL_LABEL, type Tool } from './draft/tools'
 import './draft.css'
 
-const ICON: Record<Tool, typeof Slash> = { select: MousePointer2, line: Slash, poly: Spline, rect: RectangleHorizontal, circle: CircleIcon, measure: Ruler, pan: Hand, door: DoorOpen, window: SquareDashed, text: Type, free: Pencil, eraser: Eraser, trim: Scissors, extend: MoveDiagonal, split: Scissors, offset: Copy, fillet: Spline, chamfer: Slash, join: Plus }
-type Session = { title: string; subtitle: string; status: Measurable['status']; currentMm: number | null; anchor: Point | null; key: string; apply: (mm: number, unit: Unit) => Result; unlock?: { label: string; run: (mm: number, unit: Unit) => Result }; guided?: boolean }
+const ICON: Record<Tool, typeof Slash> = { select: MousePointer2, line: Slash, poly: Spline, rect: RectangleHorizontal, circle: CircleIcon, measure: Ruler, pan: Hand, door: DoorOpen, window: SquareDashed, text: Type, free: Pencil, eraser: Eraser, trim: Scissors, extend: MoveDiagonal, split: Scissors, offset: Copy, fillet: Spline, chamfer: Slash, join: Plus, arc: Spline, angle: MoveDiagonal, dimension: Ruler, rotate: RotateCw, constraint: ScanLine }
+type Session = { title: string; subtitle: string; status: Measurable['status']; currentMm: number | null; anchor: Point | null; key: string; apply: (mm: number, unit: Unit) => Result; unlock?: { label: string; run: (mm: number, unit: Unit) => Result }; guided?: boolean; keep?: (mm: number, unit: Unit) => void; allowZero?: boolean }
 const ROLES: Role[] = ['room', 'wall', 'furniture', 'cutout', 'reference', 'annotation', 'custom']
-type Extra = { doors: Door[]; windows: WindowSpec[]; furniture: Furniture[] }
 
-export default function Draft({ onBack, onCreate }: { onBack: () => void; onCreate: (name: string, type: RoomType, dims: Project['room'], extra?: Extra) => string | null }) {
+export default function Draft({ onBack, onCreate }: { onBack: () => void; onCreate: GenerateRoom }) {
   const [loaded] = useState(loadDocs)
   const [prefs, setPrefsState] = useState<Prefs>(loadPrefs)
   const [docs, setDocs] = useState(loaded.docs)
@@ -37,10 +38,14 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
   const [menu, setMenu] = useState(false), [ctxMore, setCtxMore] = useState(false), [more, setMore] = useState(false), [polyOpen, setPolyOpen] = useState(false)
   const [guided, setGuided] = useState<{ keys: string[]; i: number } | null>(null)
   const [notice, setNotice] = useState<{ text: string; tone: 'info' | 'error' } | null>(null)
-  const [creating, setCreating] = useState<ReturnType<typeof planRoom> | null>(null), [roomModal, setRoomModal] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [annotation, setAnnotation] = useState<Annotation | null>(null)
   const [full, setFull] = useState(false)
   const [saveError, setSaveError] = useState(!loaded.persist)
   const [prefill, setPrefill] = useState<{ text: string; n: number } | null>(null)
+  const [cadEdge, setCadEdge] = useState<EdgeRef | null>(null)
+  const [rule, setRule] = useState<Rule>('horizontal')
+  const [dimType, setDimType] = useState<'dist'|'h'|'v'|'circR'|'circD'>('dist')
   const [pickA, setPickA] = useState<string | null>(null)
   const api = useRef<CanvasApi>(null), root = useRef<HTMLDivElement>(null), clip = useRef<string[]>([])
   const dialogs = useDialogs()
@@ -50,11 +55,11 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
   useEffect(() => { if (loaded.persist) setSaveError(!saveDocs(docs)) }, [docs, loaded.persist])
   useEffect(() => { savePrefs({ ...prefs, active }) }, [active])  // eslint-disable-line react-hooks/exhaustive-deps
   const unit = prefs.unit
-  const setTool = (t: Tool) => { setToolState(t); setPickA(null); setMore(false); setSession(null) }
+  const setTool = (t: Tool) => { setToolState(t); setPickA(null); setCadEdge(null); setMore(false); setSession(null) }
 
   /* ---------- document history ---------- */
   const replace = (d: Doc) => setDocs(all => all.map((x, i) => i === active ? d : x))
-  function commit(d: Doc, label?: string) { setPast(p => [...p.slice(-59), doc]); setFuture([]); replace(d); if (label) say(label) }
+  function commit(d: Doc, label?: string) { const conflict=conflictingRule(d); if(conflict && conflict!==conflictingRule(doc)){say('This edit conflicts with the '+conflict.rule+' constraint. Remove it before editing.','error');return} setPast(p => [...p.slice(-59), doc]); setFuture([]); replace(d); if (label) say(label) }
   function undo() { if (!past.length) return; setFuture(f => [doc, ...f]); replace(past[past.length - 1]); setPast(p => p.slice(0, -1)); setSelection([]); setSession(null) }
   function redo() { if (!future.length) return; setPast(p => [...p, doc]); replace(future[0]); setFuture(f => f.slice(1)); setSelection([]); setSession(null) }
   function switchTo(i: number, list = docs) { setActive(i); setPast([]); setFuture([]); setSelection([]); setSession(null); setGuided(null); setToolState(list[i].entities.length ? 'select' : 'rect') }
@@ -70,9 +75,14 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
     setKpError(''); setPickA(null)
     const exec = (mm: number, u: Unit, unlock?: boolean): Result => setMeasurement(d, t, mm, { unit: u, unlock })
     setSession({
+      allowZero: ['opOffset','opRemain','opSill','cutout','dim'].includes(t.kind),
+      keep: t.kind==='polyEdge'&&byId(d,t.id)?.role==='room' ? (mm,u) => {
+        commit({...d,entities:d.entities.map(e => e.kind==='poly'&&e.id===t.id ? {...e,pendingReadings:{...e.pendingReadings,[t.index]:meas(mm,u)}}:e)}, 'Reading kept for closure review')
+        setSession(null);setKpError('');setPrefill(null)
+      } : undefined,
       title: m.label, status: m.status, currentMm: m.mm ?? cmToMm(m.cm), anchor, key: it?.key ?? '', guided: guidedRun,
       subtitle: m.status === 'confirmed' ? `Confirmed ${formatMm(m.mm ?? cmToMm(m.cm), unit)} ${unit}` : m.status === 'derived' ? 'Calculated from other measurements' : `Estimated ${formatMm(cmToMm(m.cm), unit)} ${unit}. Enter the measured value.`,
-      apply: (mm: number, u: Unit) => exec(mm, u), unlock: t.kind === 'polyEdge' ? { label: 'Unlock confirmed edges and apply', run: (mm: number, u: Unit) => exec(mm, u, true) } : undefined,
+      apply: (mm: number, u: Unit) => exec(mm, u), unlock: t.kind === 'polyEdge' ? { label: 'Unlock conflicting readings and apply', run: (mm: number, u: Unit) => exec(mm, u, true) } : undefined,
     })
     if (it) { const c = { x: (it.a.x + it.b.x) / 2, y: (it.a.y + it.b.y) / 2 }; setTimeout(() => { const k = document.querySelector('.rf-keypad'); if (!k) return; const r = k.getBoundingClientRect(); if (k.classList.contains('sheet')) api.current?.reveal(c, r.height); else { const w = api.current?.size().w ?? 0; if (r.left > w / 2) api.current?.reveal(c, 0, w - r.left + 4); else api.current?.reveal(c) } }, 60) }
   }
@@ -93,7 +103,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
       if (guided.i + 1 >= guided.keys.length) { setGuided(null); say('All measurements entered.') } else stepGuided(guided.i + 1, d, guided.keys)
     }
   }
-  const guidedList = (d: Doc) => measurables(d).filter(m => m.status === 'estimated' && m.target.kind !== 'dim').map(m => m.key)
+  const guidedList = (d: Doc) => measurables(d).filter(m => m.status === 'estimated' && !['dim','circD','opRemain','opSill','opHeight'].includes(m.target.kind)).map(m => m.key)
   function startGuided() {
     const keys = guidedList(doc)
     if (!keys.length) return say('Everything is already confirmed.')
@@ -109,6 +119,19 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
     setSession({ title, subtitle, status: 'estimated', currentMm: null, anchor: screen, key: '', apply: mm => apply(mm / 10) })
   }
   function onPick(t: Tool, hit: { id: string; part: string; index: number }, _at: Point, screen: Point) {
+    if (t==='constraint'||t==='angle') {
+      if(hit.part!=='edge')return say('Tap along an edge.','error')
+      const ref={id:hit.id,index:hit.index}
+      if(t==='constraint'&&(rule==='horizontal'||rule==='vertical')){run(constrain(doc,rule,ref));return}
+      if(!cadEdge){setCadEdge(ref);return}
+      setCadEdge(null)
+      if(t==='constraint'){run(constrain(doc,rule,cadEdge,ref));return}
+      const angle=edgeAngle(doc,cadEdge,ref)
+      if(angle===null)return
+      const item={id:uid(),a:cadEdge,b:ref}
+      commit({...doc,angles:[...(doc.angles??[]),item]},'Angle pinned')
+      return
+    }
     const e = byId(doc, hit.id); if (!e) return
     if (t === 'join') {
       if (!pickA) { setPickA(e.id); setSelection([e.id]); return say('Now tap the line that touches it.') }
@@ -127,9 +150,8 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
       ask(t === 'fillet' ? 'Round corner: radius' : 'Cut corner: distance', 'Measured along both edges', cm => roundCorner(doc, e.id, hit.index, cm, t), screen)
     }
   }
-  async function askText(at: Point) {
-    const v = await dialogs.prompt({ title: 'Note', label: 'Text (Arabic or English)', confirmLabel: 'Add', validate: s => s.trim() ? null : 'Type something.' })
-    if (v) commit({ ...doc, updated: Date.now(), entities: [...doc.entities, { kind: 'text', id: Math.random().toString(36).slice(2), name: 'Note', role: 'annotation', at, text: v.trim().slice(0, 200), size: 14 }] }, 'Note added')
+  function askText(at: Point) {
+    setAnnotation({ kind:'text', id:Math.random().toString(36).slice(2), name:'Note', role:'annotation', at, text:'', size:14 })
   }
 
   /* ---------- actions on the selection ---------- */
@@ -145,7 +167,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
     const v = await dialogs.prompt({ title: 'Rotate', label: 'Angle in degrees (clockwise)', initial: '45', validate: s => Number.isFinite(Number(s)) && Number(s) !== 0 ? null : 'Enter an angle, e.g. 30 or -15.' })
     if (v && one) run(rotateEntity(doc, one.id, Number(v)))
   }
-  async function renameSel() { if (!one) return; const v = await dialogs.prompt({ title: 'Rename', label: 'Name', initial: one.name }); if (v?.trim()) commit(renameEntity(doc, one.id, v.trim().slice(0, 40))) }
+  async function renameSel() { if (!one) return; if (one.kind==='text') { setAnnotation(one); return } const v = await dialogs.prompt({ title: 'Rename', label: 'Name', initial: one.name }); if (v?.trim()) commit(renameEntity(doc, one.id, v.trim().slice(0, 40))) }
   const keys = useRef({ undo, redo, dup, removeSel }); keys.current = { undo, redo, dup, removeSel }
   useEffect(() => {
     const kd = (e: KeyboardEvent) => {
@@ -175,19 +197,18 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
   function duplicateSketch() { const c = { ...doc, id: Math.random().toString(36).slice(2), name: doc.name + ' copy', created: Date.now(), updated: Date.now() }; const next = [...docs, c]; setDocs(next); switchTo(next.length - 1, next) }
   async function importFile(f: File) {
     try {
-      const { parseDraftJson } = await import('./draft/exporter')
       const r = parseDraftJson(await f.text())
       if (!r.docs.length) return say('No sketches found in that file.', 'error')
       const next = [...docs, ...r.docs]; setDocs(next); switchTo(next.length - 1, next)
       say(`Imported ${r.docs.length} sketch${r.docs.length > 1 ? 'es' : ''} as copies.${r.warnings.length ? ' ' + r.warnings[0] : ''}`)
     } catch { say('That file could not be read.', 'error') }
   }
-  const startCreate = () => { setMenu(false); setRoomModal(false); setCreating(planRoom(doc, one?.role === 'room' ? one.id : undefined)) }
+  const startCreate = () => { setMenu(false); setCreating(true) }
   function fullscreen() { const el = root.current!; if (document.fullscreenElement) void document.exitFullscreen(); else if (el.requestFullscreen) void el.requestFullscreen().catch(() => setFull(f => !f)); else setFull(f => !f) }
   useEffect(() => { const h = () => setFull(!!document.fullscreenElement); document.addEventListener('fullscreenchange', h); return () => document.removeEventListener('fullscreenchange', h) }, [])
   const wardrobe = ents.find(e => e.kind === 'wardrobe') ?? doc.entities.find(e => e.kind === 'wardrobe')
   const apiSize = api.current?.size() ?? { w: 800, h: 600 }
-  const hasRoom = doc.entities.some(e => e.role === 'room')
+  const hasRoom = roomCandidates(doc).length>0
   const highlight = session?.key || (guided && guided.keys[guided.i] ? keyOf(doc, JSON.parse(guided.keys[guided.i]) as Target)?.key ?? null : null)
 
   const Tb = ({ t }: { t: Tool }) => { const I = ICON[t]; return <button type="button" className={`rf-tool ${tool === t ? 'on' : ''}`} aria-pressed={tool === t} aria-label={TOOL_LABEL[t]} title={TOOL_LABEL[t]} onClick={() => setTool(t)}><I /><span>{TOOL_LABEL[t]}</span></button> }
@@ -201,7 +222,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
       <button type="button" className="rf-icon" aria-label="Redo" disabled={!future.length} onClick={redo}><Redo2 /></button>
       <div className="rf-seg hide-s" role="radiogroup" aria-label="Units">{(['mm', 'cm', 'm'] as Unit[]).map(u => <button type="button" role="radio" aria-checked={u === unit} className={u === unit ? 'on' : ''} key={u} onClick={() => setPrefs({ ...prefs, unit: u })}>{u}</button>)}</div>
       <button type="button" className="rf-btn hide-s" onClick={() => setPanel('export')}><Download /> Export</button>
-      <button type="button" className="rf-btn accent" disabled={!hasRoom} title={hasRoom ? '' : 'Mark a closed shape as Room first'} onClick={startCreate}><Home /><span>Create Room</span></button>
+      <button type="button" className="rf-btn accent" aria-label="Generate 3D" disabled={!hasRoom} title={hasRoom ? '' : 'Mark a closed shape as Room first'} onClick={startCreate}><Home /><span>Generate 3D</span></button>
       <div className="rf-menu-wrap">
         <button type="button" className="rf-icon" aria-label="More" aria-expanded={menu} onClick={() => setMenu(m => !m)}><MoreHorizontal /></button>
         {menu && <div className="rf-menu" role="menu" onClick={() => setMenu(false)}>
@@ -229,10 +250,19 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
     </header>
 
     <div className="rf-stage">
+      <div className="rf-display"><select aria-label="Dimension visibility" value={prefs.dimMode} onChange={e => setPrefs({ ...prefs, dimMode: e.target.value as Prefs['dimMode'] })}>
+        <option value="hidden">Clean</option><option value="minimal">Essential</option><option value="selected">Selected</option><option value="all">All</option>
+      </select><button type="button" aria-pressed={prefs.grid} aria-label="Show grid" onClick={() => setPrefs({ ...prefs, grid: !prefs.grid })}>Grid</button>
+      <button type="button" aria-pressed={prefs.snapEnabled !== false} aria-label="Enable snapping" onClick={() => setPrefs({ ...prefs, snapEnabled: prefs.snapEnabled === false })}>Snap</button></div>
       <Canvas ref={api} doc={doc} selection={selection} tool={tool} prefs={prefs} unit={unit} multi={multi} handles={resizeMode}
         highlight={highlight} editingKey={session?.key || null} polyOpen={polyOpen}
         onSelect={setSelection} onCommit={commit} onLive={() => undefined} onEdit={(t, a) => setTimeout(() => openFor(docNow.current, t, a, false), 30)} onNotice={m => say(m, 'error')} onTool={setTool}
-        onText={pt => void askText(pt)} onLabelOff={(k, off) => replace({ ...doc, labelOff: { ...(doc.labelOff ?? {}), [k]: off } })} onPolyOpen={setPolyOpen} onPick={onPick} />
+        dimType={dimType} onAngle={async id => {
+          const item=doc.angles?.find(a=>a.id===id);if(!item)return
+          const current=edgeAngle(doc,item.a,item.b)
+          const value=await dialogs.prompt({title:'Edit angle',label:'Degrees',initial:current?.toFixed(1),validate:s=>s.trim()&&Number(s)>=0&&Number(s)<=180?null:'Enter an angle from 0 to 180°.'})
+          if(value!==null){const r=constrain(doc,'parallel',item.a,item.b,Number(value));run(r)}
+        }} onText={askText} onTextEdit={setAnnotation} onLabelOff={(k, off) => replace({ ...doc, labelOff: { ...(doc.labelOff ?? {}), [k]: off } })} onPolyOpen={setPolyOpen} onPick={onPick} />
 
       <nav className="rf-palette" aria-label="Tools">
         {PRIMARY.map(t => <Tb key={t} t={t} />)}
@@ -240,11 +270,16 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
         {more && <div className="rf-more">{SECONDARY.map(t => <Tb key={t} t={t} />)}</div>}
       </nav>
 
+      {(tool==='dimension'||tool==='constraint')&&<div className="rf-cad-controls">
+        {tool==='dimension'?<select aria-label="Dimension type" value={dimType} onChange={e=>setDimType(e.target.value as typeof dimType)}><option value="dist">Aligned</option><option value="h">Horizontal</option><option value="v">Vertical</option><option value="circR">Radius</option><option value="circD">Diameter</option></select>
+          :<select aria-label="Geometric constraint" value={rule} onChange={e=>{setRule(e.target.value as Rule);setCadEdge(null)}}>{(['horizontal','vertical','parallel','perpendicular','equal','coincident'] as Rule[]).map(v=><option key={v} value={v}>{v[0].toUpperCase()+v.slice(1)}</option>)}</select>}
+        {tool==='constraint'&&!!doc.constraints?.length&&<button type="button" onClick={()=>commit({...doc,constraints:doc.constraints?.slice(0,-1)},'Removed last constraint')}>Remove last</button>}
+      </div>}
       {polyOpen && <div className="rf-poly"><button type="button" className="rf-soft" onClick={() => window.dispatchEvent(new CustomEvent('draft-poly', { detail: 'undo' }))}>Undo point</button><button type="button" className="rf-soft" onClick={() => window.dispatchEvent(new CustomEvent('draft-poly', { detail: 'finish' }))}>Finish line</button><button type="button" className="rf-apply" onClick={() => window.dispatchEvent(new CustomEvent('draft-poly', { detail: 'close' }))}>Close shape</button></div>}
 
       {ents.length > 0 && tool === 'select' && !session && <div className="rf-ctx" role="toolbar" aria-label="Selected object">
         <button type="button" className="rf-chip rf-wide-only" onClick={() => void renameSel()} title="Rename">{ents.length > 1 ? `${ents.length} selected` : one!.name}</button>
-        {one && <select className="rf-pick rf-wide-only" aria-label="Role" value={one.role} disabled={one.kind === 'door' || one.kind === 'window'} onChange={e => commit({ ...doc, updated: Date.now(), entities: doc.entities.map(x => x.id === one.id ? { ...x, role: e.target.value as Role } : x) })}>{ROLES.map(r => <option key={r} value={r}>{r === 'room' ? 'Room boundary' : r[0].toUpperCase() + r.slice(1)}</option>)}</select>}
+        {one && one.kind!=='door' && one.kind!=='window' && <select className="rf-pick rf-wide-only" aria-label="Role" value={one.role} onChange={e => commit({ ...doc, updated: Date.now(), entities: doc.entities.map(x => x.id === one.id ? { ...x, role: e.target.value as Role } : x) })}>{ROLES.map(r => <option key={r} value={r}>{r === 'room' ? 'Room boundary' : r[0].toUpperCase() + r.slice(1)}</option>)}</select>}
         <div className="rf-seg" role="radiogroup" aria-label="Edit mode"><button type="button" role="radio" aria-checked={!resizeMode} className={!resizeMode ? 'on' : ''} onClick={() => setResizeMode(false)}><Move /> <span className="rf-lbl">Move</span></button><button type="button" role="radio" aria-checked={resizeMode} className={resizeMode ? 'on' : ''} onClick={() => setResizeMode(true)}><MoveDiagonal /> <span className="rf-lbl">Resize</span></button></div>
         <button type="button" className="rf-icon" aria-label="Rotate 90°" title="Rotate 90°" disabled={lockedSel || !one} onClick={() => one && run(rotateEntity(doc, one.id, 90))}><RotateCw /></button>
         <button type="button" className="rf-icon" aria-label="Duplicate" title="Duplicate" onClick={dup}><Copy /></button>
@@ -252,7 +287,8 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
         <div className="rf-menu-wrap"><button type="button" className="rf-icon" aria-label="More actions" aria-expanded={ctxMore} onClick={() => setCtxMore(m => !m)}><MoreHorizontal /></button>
           {ctxMore && <div className="rf-menu" role="menu" onClick={() => setCtxMore(false)}>
             <button role="menuitem" className="rf-narrow-only" onClick={() => void renameSel()}>Rename “{one?.name ?? 'selection'}”</button>
-            {one && <label className="rf-narrow-only rf-role" onClick={e => e.stopPropagation()}>Role <select aria-label="Role (menu)" value={one.role} disabled={one.kind === 'door' || one.kind === 'window'} onChange={e => commit({ ...doc, updated: Date.now(), entities: doc.entities.map(x => x.id === one.id ? { ...x, role: e.target.value as Role } : x) })}>{ROLES.map(r => <option key={r} value={r}>{r === 'room' ? 'Room boundary' : r[0].toUpperCase() + r.slice(1)}</option>)}</select></label>}
+            {one && one.kind!=='door' && one.kind!=='window' && <label className="rf-narrow-only rf-role" onClick={e => e.stopPropagation()}>Role <select aria-label="Role (menu)" value={one.role} onChange={e => commit({ ...doc, updated: Date.now(), entities: doc.entities.map(x => x.id === one.id ? { ...x, role: e.target.value as Role } : x) })}>{ROLES.map(r => <option key={r} value={r}>{r === 'room' ? 'Room boundary' : r[0].toUpperCase() + r.slice(1)}</option>)}</select></label>}
+            {one&&(one.kind==='rect'||one.kind==='poly'||one.kind==='circle')&&one.role!=='room'&&<label className="rf-role" onClick={e=>e.stopPropagation()}>Identify object<select aria-label="Identify object" value="" onChange={e=>{const type=e.target.value;if(!type)return;const count=doc.entities.filter(x=>x.name===type||x.name.startsWith(type+' ')).length;commit({...doc,entities:doc.entities.map(x=>x.id===one.id?{...x,role:'furniture',name:count?type+' '+(count+1):type}:x)})}}><option value="">Choose type</option>{['Bed','Wardrobe','Desk','Table','Side table','Chair','Column','Sofa','Countertop'].map(name=><option key={name}>{name}</option>)}</select></label>}
             <button role="menuitem" aria-pressed={multi} onClick={() => setMulti(m => !m)}>{multi ? 'Stop selecting several' : 'Select several'}</button>
             <button role="menuitem" disabled={lockedSel || !one} onClick={() => void rotateExact()}>Rotate by exact angle…</button>
             <button role="menuitem" disabled={lockedSel || !one} onClick={() => one && run(mirrorEntity(doc, one.id, 'h'))}>Mirror (left–right)</button>
@@ -267,6 +303,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
           </div>}</div>
       </div>}
 
+      {one && (one.kind==='door'||one.kind==='window') && !session && tool==='select' && <div className="rf-opening-info"><b>{one.name} · {one.width} × {one.height} cm</b><span>Start {one.offset} cm · end {openingRemain(doc,one)} cm</span><button type="button" onClick={() => openFor(doc,{kind:'opWidth',id:one.id},null,false)}>Width</button><button type="button" onClick={() => openFor(doc,{kind:'opOffset',id:one.id},null,false)}>Offset</button><button type="button" onClick={() => openFor(doc,{kind:'opHeight',id:one.id},null,false)}>Height</button>{one.kind==='window'&&<button type="button" onClick={() => openFor(doc,{kind:'opSill',id:one.id},null,false)}>Sill</button>}</div>}
       {guided && <div className="rf-guided" role="status">
         <div><small>Guided measurement · {guided.i + 1} of {guided.keys.length}</small><b>{guidedLabel}</b></div>
         <div className="rf-guided-bar"><i style={{ width: `${(guided.i / guided.keys.length) * 100}%` }} /></div>
@@ -274,29 +311,23 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
       </div>}
 
       <div className="rf-zoom"><button type="button" className="rf-icon" aria-label="Zoom in" onClick={() => api.current?.zoom(1.3)}><Plus /></button><button type="button" className="rf-icon" aria-label="Zoom out" onClick={() => api.current?.zoom(1 / 1.3)}><Minus /></button><button type="button" className="rf-icon" aria-label="Fit drawing" title="Fit drawing" onClick={() => api.current?.fit()}><Maximize2 /></button>{selection.length > 0 && <button type="button" className="rf-icon" aria-label="Fit selection" title="Fit selection" onClick={() => api.current?.fitSelection()}><ScanLine /></button>}</div>
-      <div className="rf-status" role="status">{saveError ? 'Unable to save sketches on this device' : pickA ? 'Tap the second line' : TOOL_HINT[tool]}</div>
+      <div className="rf-status" role="status">{saveError ? 'Unable to save sketches on this device' : pickA || cadEdge ? 'Tap the second line' : TOOL_HINT[tool]}</div>
 
       {session && <Keypad key={session.title + (prefill?.n ?? 0)} title={session.title} subtitle={session.subtitle} status={session.status} currentMm={session.currentMm} unit={unit} onUnit={u => setPrefs({ ...prefs, unit: u })}
         anchor={session.anchor} bounds={apiSize} error={kpError} onClearError={() => setKpError('')} initial={prefill?.text}
-        canNext={!!session.guided} onApply={applyKeypad} onCancel={() => { setSession(null); setKpError(''); setPrefill(null) }}
-        onUnlockApply={session.unlock ? { label: session.unlock.label, run: (mm, u) => { const r = session.unlock!.run(mm, u); if (!r.ok) setKpError(r.message); else { commit(r.doc, r.note); setSession(null) } } } : null} />}
+        allowZero={session.allowZero} onKeepReading={session.keep} canNext={!!session.guided} onApply={applyKeypad} onCancel={() => { setSession(null); setKpError(''); setPrefill(null) }}
+        onUnlockApply={session.unlock ? { label: session.unlock.label, run: (mm, u) => { const r = session.unlock!.run(mm, u); if (!r.ok) setKpError(r.message); else { commit(r.doc, r.note); setSession(null);setPrefill(null) } } } : null} />}
 
       {panel === 'settings' && <Settings prefs={prefs} set={setPrefs} doc={doc} setType={t => commit({ ...doc, type: t })} onClose={() => setPanel('')} />}
       {panel === 'summary' && <Summary doc={doc} unit={unit} onClose={() => setPanel('')} />}
       {panel === 'history' && <History doc={doc} unit={unit} onClose={() => setPanel('')} onReuse={text => { setPrefill({ text, n: (prefill?.n ?? 0) + 1 }); say('Tap a dimension. The value is pre-filled.'); setPanel('') }} />}
       {panel === 'types' && <TypePicker onPick={newSketch} onClose={() => setPanel('')} />}
-      {panel === 'wardrobe' && wardrobe?.kind === 'wardrobe' && <WardrobeViews w={wardrobe} unit={unit} onClose={() => setPanel('')} onEdit={(f, a) => { setPanel(''); const r = root.current?.getBoundingClientRect(); openFor(doc, { kind: f, id: wardrobe.id }, a && r ? { x: a.x - r.left, y: a.y - r.top } : null, false) }} />}
+      {panel === 'wardrobe' && wardrobe?.kind === 'wardrobe' && <WardrobeViews w={wardrobe} unit={unit} onConfigure={w=>commit({...doc,entities:doc.entities.map(e=>e.id===w.id?w:e)})} onClose={() => setPanel('')} onEdit={(f, a) => { setPanel(''); const r = root.current?.getBoundingClientRect(); openFor(doc, { kind: f, id: wardrobe.id }, a && r ? { x: a.x - r.left, y: a.y - r.top } : null, false) }} />}
       {panel === 'export' && <ExportPanel doc={doc} docs={docs} unit={unit} onClose={() => setPanel('')} onNotice={m => say(m)} />}
     </div>
 
-    {creating && !creating.ok && <Modal title="This room cannot be converted yet" onClose={() => setCreating(null)}><div className="modal-body"><p>{creating.reason}</p><p>Your sketch is safe and keeps every measurement.</p><button type="button" className="primary-button" onClick={() => setCreating(null)}>OK</button></div></Modal>}
-    {creating?.ok && !roomModal && <Modal title="Create a RoomForm room" onClose={() => setCreating(null)}><div className="modal-body">
-      <p><b>{creating.plan.name}</b>: {creating.plan.width} × {creating.plan.depth} cm, with {creating.plan.doors.length} door{creating.plan.doors.length === 1 ? '' : 's'}, {creating.plan.windows.length} window{creating.plan.windows.length === 1 ? '' : 's'} and {creating.plan.furniture.length} furniture box{creating.plan.furniture.length === 1 ? '' : 'es'} at their measured positions.</p>
-      {creating.plan.skipped.length > 0 && <p className="rf-warn">Not carried over: {creating.plan.skipped.join('; ')}. They stay in the sketch.</p>}
-      <p className="rf-note">Furniture arrives as plain boxes with the measured sizes. Nothing is swapped for a different preset.</p>
-      <button type="button" className="primary-button" onClick={() => setRoomModal(true)}>Continue</button></div></Modal>}
-    {creating?.ok && roomModal && <NewRoomModal initial={{ width: creating.plan.width, depth: creating.plan.depth, name: creating.plan.name }} onClose={() => { setRoomModal(false); setCreating(null) }}
-      onCreate={(n, t, d) => { const plan = creating.plan; const r = onCreate(n, t, d, { doors: plan.doors, windows: plan.windows, furniture: plan.furniture }); if (!r) { setRoomModal(false); setCreating(null) } return r }} />}
+    {annotation && <TextEditor initial={annotation} onClose={() => setAnnotation(null)} onSave={t => { commit({...doc, updated:Date.now(), entities:byId(doc,t.id)?doc.entities.map(e => e.id===t.id?t:e):[...doc.entities,t]});setSelection([t.id]);setTool('select');setAnnotation(null) }} />}
+    {creating && <GenerateRoomDialog doc={doc} selectedId={one?.id} onClose={() => setCreating(false)} onAdjust={next => commit(next, 'Applied reviewed closure correction')} onGenerate={onCreate} />}
     {notice && <Toast message={notice.text} tone={notice.tone === 'error' ? 'error' : 'info'} onClose={() => setNotice(null)} />}
     {dialogs.element}
   </div>

@@ -183,8 +183,9 @@ export function hitTest(doc: Doc, p: Point, tol: number): Hit | null {
       const d = Math.abs(dist(p, e.c) - e.r)
       if (d <= tol && norm360(ang - e.a0) <= span) offerE(d, { id: e.id, part: 'edge', index: 0 })
     } else if (e.kind === 'text') {
-      const w = Math.max(1, e.text.length) * e.size * 0.6
-      if (p.x >= e.at.x - tol && p.x <= e.at.x + w + tol && p.y >= e.at.y - e.size - tol && p.y <= e.at.y + e.size * 0.25 + tol) offerB(0, { id: e.id, part: 'body', index: 0 })
+      const lines=e.text.split('\n'), w=Math.max(1,...lines.map(s=>s.length))*e.size*.68
+      const q=rotatePoint(p,e.at,-(e.rotation??0)), left=e.at.x-(e.align==='middle'?w/2:e.align==='end'?w:0)
+      if (q.x >= left - tol && q.x <= left + w + tol && q.y >= e.at.y - e.size - tol && q.y <= e.at.y + e.size * (.25 + 1.25*(lines.length-1)) + tol) offerB(0, { id: e.id, part: 'body', index: 0 })
     } else if (e.kind === 'free') {
       edgesOfPts(e.pts, false).forEach(([a, b], i) => { if (closestOnSegment(p, a, b).d <= Math.max(tol, e.width / 2)) offerB(0, { id: e.id, part: 'body', index: i }) })
       if (e.pts.length === 1 && dist(p, e.pts[0]) <= Math.max(tol, e.width / 2)) offerB(0, { id: e.id, part: 'body', index: 0 })
@@ -198,11 +199,11 @@ export function hitTest(doc: Doc, p: Point, tol: number): Hit | null {
 }
 
 /* ================================ 3. snapping ================================ */
-export type SnapKind = 'endpoint' | 'midpoint' | 'intersection' | 'center' | 'perpendicular' | 'grid' | 'angle' | 'align-x' | 'align-y' | 'none'
+export type SnapKind = 'endpoint' | 'midpoint' | 'intersection' | 'center' | 'perpendicular' | 'grid' | 'angle' | 'align-x' | 'align-y' | 'edge' | 'none'
 export type SnapOptions = {
   tol: number; exclude?: string[]; from?: Point
   endpoint?: boolean; midpoint?: boolean; intersection?: boolean; center?: boolean
-  perpendicular?: boolean; grid?: boolean; gridSize?: number; angle?: boolean; angleStep?: number; align?: boolean
+  perpendicular?: boolean; edge?: boolean; grid?: boolean; gridSize?: number; angle?: boolean; angleStep?: number; align?: boolean
 }
 export type SnapResult = { point: Point; kind: SnapKind; guides: { a: Point; b: Point }[] }
 
@@ -276,6 +277,11 @@ export function snapPoint(doc: Doc, p: Point, o: SnapOptions): SnapResult {
         return done(pt, 'angle', [{ a: o.from, b: tidyPt(pt) }])
       }
     }
+  }
+  if (o.edge) {
+    const edges = doc.entities.filter(e => !o.exclude?.includes(e.id) && (e.role==='room' || e.role==='wall')).flatMap(entitySegs)
+    const best = edges.map(([a,b]) => closestOnSegment(p,a,b)).filter(q => q.d <= o.tol).sort((a,b) => a.d-b.d)[0]
+    if (best) return done(best.point, 'edge')
   }
   if (only(o.grid)) {
     const g = o.gridSize && o.gridSize > 0 ? o.gridSize : 10

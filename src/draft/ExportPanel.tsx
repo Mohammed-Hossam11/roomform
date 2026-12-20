@@ -15,9 +15,9 @@ const FORMATS: { id: Format; label: string; hint: string }[] = [
   { id: 'dxf', label: 'DXF', hint: 'CAD file (R12, centimetres). Layout options do not apply.' },
   { id: 'json', label: 'JSON', hint: 'RoomForm Draft backup that can be imported again.' },
 ]
-type BoolKey = 'dimensions' | 'confirmed' | 'estimated' | 'annotations' | 'names' | 'areas' | 'grid' | 'scale' | 'titleBlock'
+type BoolKey = 'dimensions' | 'furnitureDimensions' | 'confirmed' | 'estimated' | 'annotations' | 'names' | 'areas' | 'grid' | 'scale' | 'titleBlock'
 const CHECKS: { key: BoolKey; label: string }[] = [
-  { key: 'dimensions', label: 'Dimensions' }, { key: 'confirmed', label: 'Confirmed values' }, { key: 'estimated', label: 'Estimated values' },
+  { key: 'dimensions', label: 'Dimensions' }, { key: 'furnitureDimensions', label: 'Furniture dimensions' }, { key: 'confirmed', label: 'Confirmed values' }, { key: 'estimated', label: 'Estimated values' },
   { key: 'annotations', label: 'Annotations' }, { key: 'names', label: 'Object names' }, { key: 'areas', label: 'Areas' },
   { key: 'grid', label: 'Grid' }, { key: 'scale', label: 'Scale bar' }, { key: 'titleBlock', label: 'Title block' },
 ]
@@ -29,7 +29,7 @@ type Props = { doc: Doc; docs: Doc[]; unit: Unit; onClose: () => void; onNotice:
 
 export default function ExportPanel({ doc, docs, unit, onClose, onNotice }: Props) {
   const [format, setFormat] = useState<Format>('pdf')
-  const [o, setO] = useState<ExportOptions>(() => ({ ...defaultExportOptions(), unit, projectName: doc.name || 'RoomForm Draft' }))
+  const [o, setO] = useState<ExportOptions>(() => ({ ...defaultExportOptions(), furnitureDimensions:false, unit, projectName: doc.name || 'RoomForm Draft' }))
   const [scope, setScope] = useState<'all' | 'this'>('this')
   const [pngScale, setPngScale] = useState(2)
   const [busy, setBusy] = useState(false)

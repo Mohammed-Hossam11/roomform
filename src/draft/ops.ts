@@ -1,3 +1,4 @@
+import { shoelace } from './model'
 /**
  * Pure document operations: every measurement entry, move and delete goes through here, so the UI never edits
  * geometry directly and every rule (what moves, what is fixed, what conflicts) is unit-testable.
@@ -31,7 +32,8 @@ export function wallOf(doc: Doc, op: Opening): Wall | null {
     const n = host.pts.length, a = host.pts[op.side], b = host.pts[(op.side + 1) % n]
     if (!a || !b) return null
     const len = Math.hypot(b.x - a.x, b.y - a.y) || 1
-    return { a, b, length: len, normal: { x: -(b.y - a.y) / len, y: (b.x - a.x) / len } }
+    const sign = host.closed ? Math.sign(shoelace(host.pts)) || 1 : 1
+    return { a, b, length: len, normal: { x: -sign * (b.y - a.y) / len, y: sign * (b.x - a.x) / len } }
   }
   return null
 }
@@ -71,17 +73,17 @@ export type Measurable = { key: string; target: Target; entity: string; label: s
 const cm1 = (v: number) => tidy(v)
 export function measurables(doc: Doc): Measurable[] {
   const out: Measurable[] = []
-  const push = (target: Target, entity: Entity, label: string, cm: number, m: Meas | null | undefined) => out.push({ key: JSON.stringify(target), target, entity: entity.id, label: `${entity.name} — ${label}`, cm: cm1(cm), status: m ? 'confirmed' : 'estimated', mm: m ? m.mm : null })
+  const push = (target: Target, entity: Entity, label: string, cm: number, m: Meas | null | undefined) => out.push({ key: JSON.stringify(target), target, entity: entity.id, label: `${entity.name} â€” ${label}`, cm: cm1(cm), status: m ? 'confirmed' : 'estimated', mm: m ? m.mm : null })
   for (const e of doc.entities) {
     if (e.kind === 'rect') { push({ kind: 'rectW', id: e.id }, e, 'width', e.w, e.mw); push({ kind: 'rectD', id: e.id }, e, 'depth', e.d, e.md) }
     else if (e.kind === 'wardrobe') { push({ kind: 'wardW', id: e.id }, e, 'width', e.w, e.mw); push({ kind: 'wardD', id: e.id }, e, 'depth', e.d, e.md); push({ kind: 'wardH', id: e.id }, e, 'height', e.h, e.mh); push({ kind: 'wardUpper', id: e.id }, e, 'upper storage height', e.upperH, e.mu) }
-    else if (e.kind === 'circle') push({ kind: 'circR', id: e.id }, e, 'radius', e.r, e.mr)
+    else if (e.kind === 'circle' || e.kind==='arc') { push({ kind: 'circR', id: e.id }, e, 'radius', e.r, e.mr);push({kind:'circD',id:e.id},e,'diameter',e.r*2,e.mr?{...e.mr,mm:e.mr.mm*2}:null) }
     else if (e.kind === 'poly') e.pts.forEach((p, i) => { if (!e.closed && i === e.pts.length - 1) return; const q = e.pts[(i + 1) % e.pts.length]; push({ kind: 'polyEdge', id: e.id, index: i }, e, `edge ${i + 1}`, Math.hypot(q.x - p.x, q.y - p.y), e.me[i]) })
-    else if (e.kind === 'door' || e.kind === 'window') { push({ kind: 'opOffset', id: e.id }, e, 'distance from corner', e.offset, e.mo); push({ kind: 'opWidth', id: e.id }, e, 'width', e.width, e.mwid) }
+    else if (e.kind === 'door' || e.kind === 'window') { push({ kind: 'opOffset', id: e.id }, e, 'distance from corner', e.offset, e.mo); push({ kind: 'opWidth', id: e.id }, e, 'width', e.width, e.mwid);push({kind:'opHeight',id:e.id},e,'height',e.height,null);push({kind:'opRemain',id:e.id},e,'remaining wall',openingRemain(doc,e),null);if(e.kind==='window')push({kind:'opSill',id:e.id},e,'sill height',e.sill,null) }
   }
   for (const e of doc.entities) {
     const off = e.role === 'cutout' && e.parent ? cutoutOffsets(doc, e) : null
-    if (off) for (const side of ['left', 'right', 'rear', 'front'] as const) { const m = e.co?.[side]; out.push({ key: JSON.stringify({ kind: 'cutout', id: e.id, side }), target: { kind: 'cutout', id: e.id, side }, entity: e.id, label: `${e.name} — ${side} offset`, cm: cm1(off[side]), status: cutoutStatus(e, side), mm: m ? m.mm : null }) }
+    if (off) for (const side of ['left', 'right', 'rear', 'front'] as const) { const m = e.co?.[side]; out.push({ key: JSON.stringify({ kind: 'cutout', id: e.id, side }), target: { kind: 'cutout', id: e.id, side }, entity: e.id, label: `${e.name} â€” ${side} offset`, cm: cm1(off[side]), status: cutoutStatus(e, side), mm: m ? m.mm : null }) }
   }
   for (const d of doc.dims) { const v = evalDim(doc, d); if (v) out.push({ key: JSON.stringify({ kind: 'dim', id: d.id }), target: { kind: 'dim', id: d.id }, entity: d.a.id, label: d.label ?? 'Distance', cm: cm1(v.value), status: dimStatus(d, v.value), mm: d.meas ? d.meas.mm : null }) }
   return out
@@ -118,7 +120,8 @@ export function evalDim(doc: Doc, d: Dim) {
   if (d.mode === 'h') { value = Math.abs(dx); axis = { x: Math.sign(dx) || 1, y: 0 } }
   else if (d.mode === 'v') { value = Math.abs(dy); axis = { x: 0, y: Math.sign(dy) || 1 } }
   else if (d.mode === 'perp') { const n = edgeNormal(doc, d.b) ?? edgeNormal(doc, d.a); if (n) { const s = dx * n.x + dy * n.y; value = Math.abs(s); axis = { x: n.x * (Math.sign(s) || 1), y: n.y * (Math.sign(s) || 1) } } }
-  return { pa, pb, value: tidy(value), axis }
+  const projected = d.mode === 'dist' ? pb : { x: pa.x + axis.x * value, y: pa.y + axis.y * value }
+  return { pa, pb, projected, value: tidy(value), axis }
 }
 /** Distance for two rectangle-like entities facing each other along a wall normal: the clear gap, ready to be pinned as a Dim. */
 export function gapDim(_doc: Doc, aId: string, aEdge: number, bId: string, bEdge: number, moves: 'a' | 'b' = 'a'): Dim {
@@ -128,7 +131,8 @@ export function translate(e: Entity, dx: number, dy: number): Entity {
   const mv = (p: Point) => tidyPt({ x: p.x + dx, y: p.y + dy })
   switch (e.kind) {
     case 'rect': case 'wardrobe': return { ...e, x: tidy(e.x + dx), y: tidy(e.y + dy) }
-    case 'poly': case 'free': return { ...e, pts: e.pts.map(mv) }
+    case 'poly': return { ...e, pts: e.pts.map(mv), fillets:e.fillets?.map(f=>({...f,center:mv(f.center)})) }
+    case 'free': return { ...e, pts: e.pts.map(mv) }
     case 'circle': case 'arc': return { ...e, c: mv(e.c) }
     case 'text': return { ...e, at: mv(e.at) }
     default: return e
@@ -144,6 +148,7 @@ export function moveEntities(doc: Doc, ids: string[], dx: number, dy: number): D
 export function setDim(doc: Doc, dimId: string, mm: number): Result {
   const d = doc.dims.find(x => x.id === dimId); if (!d) return fail('That distance no longer exists.')
   const v = evalDim(doc, d); if (!v) return fail('One of the measured objects was deleted.', [d.a.id, d.b.id])
+  if (d.a.id===d.b.id) return fail('Change the source geometry to update this dimension.',[d.a.id])
   const mover = byId(doc, d.moves === 'a' ? d.a.id : d.b.id)!, fixed = byId(doc, d.moves === 'a' ? d.b.id : d.a.id)!
   if (mover.locked) return fail(`${mover.name} is locked. Unlock it to move it, or pin the other object instead.`, [mover.id])
   const delta = mmToCm(mm) - v.value, s = d.moves === 'a' ? -1 : 1   // moving `a` away from `b` is the reverse of axis
@@ -215,7 +220,7 @@ const isSimplePolygonLocal = (pts: Point[]) => {
 }
 export function setMeasurement(doc: Doc, t: Target, mm: number, o: { unlock?: boolean; unit?: Meas['unit'] } = {}): Result {
   const cm = mmToCm(mm), m = meas(mm, o.unit ?? 'cm')
-  if (!(mm >= 1) || mm > 1_000_000) return fail('Enter a length from 1 mm to 1 km.')
+  if (!(mm >= (['opOffset','opRemain','opSill','cutout','dim'].includes(t.kind) ? 0 : 1)) || mm > 1_000_000) return fail('Enter a length from 1 mm to 1 km.')
   if (t.kind === 'dim') return setDim(doc, t.id, mm)
   const e = byId(doc, t.id); if (!e) return fail('That object no longer exists.')
   if (e.locked) return fail(`${e.name} is locked. Unlock it to change its size.`, [e.id])
@@ -237,7 +242,7 @@ export function setMeasurement(doc: Doc, t: Target, mm: number, o: { unlock?: bo
       return ok(replace(doc, w))
     }
     case 'circR': case 'circD': {
-      if (e.kind !== 'circle') return fail('Not a circle.')
+      if (e.kind !== 'circle' && e.kind!=='arc') return fail('Select a circle or arc.')
       const r = t.kind === 'circD' ? cm / 2 : cm
       return ok(replace(doc, { ...e, r, mr: t.kind === 'circD' ? meas(Math.round(mm / 2), m.unit) : m }))
     }
@@ -251,7 +256,8 @@ export function setMeasurement(doc: Doc, t: Target, mm: number, o: { unlock?: bo
           return fail(`Changing this wall would also change the confirmed ${lens.join(' and ')} wall of ${e.name}. Unlock it to continue.`, [e.id], { entity: e.id, edges: sl.blocked })
         }
         const p3: Poly = { ...e, pts: sl.pts, me: e.me.map((x, i) => i === t.index ? m : sl.changed.includes(i) ? null : x) }
-        const next = replace(doc, p3)
+        const reads={...e.pendingReadings};delete reads[t.index]
+        const next = replace(doc, {...p3,pendingReadings:reads,fillets:undefined})
         return hostedFail(next) ?? ok(next)
       }
       const edges = edgesOf(e, t.index)
@@ -265,7 +271,8 @@ export function setMeasurement(doc: Doc, t: Target, mm: number, o: { unlock?: bo
       if (e.closed && outline(list) === null) return fail('That length would make the outline cross itself.', [e.id])
       const p2 = rebuildPoly(e, list)
       p2.me = e.me.map((x, i) => i === t.index ? m : o.unlock && x && Math.abs(Math.hypot(list[i].b.x - list[i].a.x, list[i].b.y - list[i].a.y) - Math.hypot(edges[i].b.x - edges[i].a.x, edges[i].b.y - edges[i].a.y)) > 1e-6 ? null : x)
-      const next = replace(doc, p2)
+      const reads={...e.pendingReadings};delete reads[t.index]
+      const next = replace(doc, {...p2,pendingReadings:reads,fillets:undefined})
       return hostedFail(next) ?? ok(next)
     }
     case 'opOffset': case 'opWidth': case 'opRemain': case 'opHeight': case 'opSill': {
@@ -324,7 +331,7 @@ export function cutoutIssues(doc: Doc): Issue[] {
   }
   return out
 }
-/** Gross area, cutouts and net area of one countertop (cm²). */
+/** Gross area, cutouts and net area of one countertop (cmÂ²). */
 export function netArea(doc: Doc, hostId: string) {
   const host = byId(doc, hostId), gross = host ? areaOf(host) ?? 0 : 0
   const cut = doc.entities.filter(e => e.parent === hostId && e.role === 'cutout').reduce((s, e) => s + (areaOf(e) ?? 0), 0)
@@ -335,7 +342,7 @@ export function netArea(doc: Doc, hostId: string) {
 export function deleteEntities(doc: Doc, ids: string[]): Doc {
   const gone = new Set(ids)
   for (let grew = true; grew;) { grew = false; for (const e of doc.entities) if (!gone.has(e.id) && ((e.parent && gone.has(e.parent)) || ((e.kind === 'door' || e.kind === 'window') && gone.has(e.host)))) { gone.add(e.id); grew = true } }
-  return { ...doc, updated: Date.now(), entities: doc.entities.filter(e => !gone.has(e.id)), dims: doc.dims.filter(d => !gone.has(d.a.id) && !gone.has(d.b.id)) }
+  return { ...doc, updated: Date.now(), entities: doc.entities.filter(e => !gone.has(e.id)), dims: doc.dims.filter(d => !gone.has(d.a.id) && !gone.has(d.b.id)), angles:doc.angles?.filter(d=>!gone.has(d.a.id)&&!gone.has(d.b.id)),constraints:doc.constraints?.filter(d=>!gone.has(d.a.id)&&(!d.b||!gone.has(d.b.id))) }
 }
 export function duplicateEntities(doc: Doc, ids: string[], dx = 20, dy = 20): { doc: Doc; ids: string[] } {
   const src = doc.entities.filter(e => ids.includes(e.id) || (e.parent && ids.includes(e.parent)))
@@ -344,21 +351,24 @@ export function duplicateEntities(doc: Doc, ids: string[], dx = 20, dy = 20): { 
   return { doc: { ...doc, updated: Date.now(), entities: [...doc.entities, ...copies] }, ids: copies.filter(c => ids.some(i => map.get(i) === c.id)).map(c => c.id) }
 }
 const centerOf = (e: Entity): Point => { const o = outlineOf(e) ?? (e.kind === 'free' ? e.pts : [{ x: 0, y: 0 }]); return { x: o.reduce((s, p) => s + p.x, 0) / o.length, y: o.reduce((s, p) => s + p.y, 0) / o.length } }
-export function rotateEntity(doc: Doc, id: string, deg: number): Result {
+export function rotateEntity(doc: Doc, id: string, deg: number, pivot?: Point): Result {
   const e = byId(doc, id); if (!e) return fail('Nothing selected.')
   if (e.locked) return fail(`${e.name} is locked.`, [id])
-  const c = centerOf(e), rot = (p: Point) => tidyPt({ x: c.x + (p.x - c.x) * Math.cos(rad(deg)) - (p.y - c.y) * Math.sin(rad(deg)), y: c.y + (p.x - c.x) * Math.sin(rad(deg)) + (p.y - c.y) * Math.cos(rad(deg)) })
+  const c = pivot ?? centerOf(e), rot = (p: Point) => tidyPt({ x: c.x + (p.x - c.x) * Math.cos(rad(deg)) - (p.y - c.y) * Math.sin(rad(deg)), y: c.y + (p.x - c.x) * Math.sin(rad(deg)) + (p.y - c.y) * Math.cos(rad(deg)) })
   let n: Entity = e
   if (e.kind === 'rect' || e.kind === 'wardrobe') { const o = rot({ x: e.x, y: e.y }); n = { ...e, x: o.x, y: o.y, rot: tidy(((e.rot + deg) % 360 + 360) % 360) } }
-  else if (e.kind === 'poly' || e.kind === 'free') n = { ...e, pts: e.pts.map(rot) }
-  else if (e.kind === 'circle' || e.kind === 'arc') n = { ...e, c: rot(e.c) }
-  else if (e.kind === 'text') n = { ...e, at: rot(e.at) }
+  else if (e.kind === 'poly') n = {...e,pts:e.pts.map(rot),fillets:e.fillets?.map(f=>({...f,center:rot(f.center)}))}
+  else if (e.kind === 'free') n = { ...e, pts: e.pts.map(rot) }
+  else if (e.kind === 'circle') n = { ...e, c: rot(e.c) }
+  else if(e.kind==='arc')n={...e,c:rot(e.c),a0:(e.a0+deg+360)%360,a1:(e.a1+deg+360)%360}
+  else if (e.kind === 'text') n = { ...e, at: rot(e.at), rotation:(e.rotation??0)+deg }
   const doc2 = replace(doc, n)
   const turn = (k: Entity): Entity => k.kind === 'rect' ? { ...k, ...rot({ x: k.x, y: k.y }), rot: tidy(((k.rot + deg) % 360 + 360) % 360) } : k.kind === 'circle' ? { ...k, c: rot(k.c) } : k
   return ok({ ...doc2, entities: doc2.entities.map(k => k.parent === id ? turn(k) : k) })
 }
 export function mirrorEntity(doc: Doc, id: string, axis: 'h' | 'v'): Result {
   const e = byId(doc, id); if (!e) return fail('Nothing selected.')
+  if(doc.entities.some(o=>(o.kind==='door'||o.kind==='window')&&o.host===id))return fail('Remove hosted openings before mirroring this outline.',[id])
   const c = centerOf(e), f = (p: Point) => tidyPt(axis === 'h' ? { x: 2 * c.x - p.x, y: p.y } : { x: p.x, y: 2 * c.y - p.y })
   if (e.kind === 'poly') {
     const pts = e.pts.map(f).reverse(), me = [...e.me].reverse()

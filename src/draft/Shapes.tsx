@@ -1,3 +1,4 @@
+import { Annotation } from './Annotation'
 import { memo } from 'react'
 import { corners, outlineOf, type Doc, type Entity, type Point } from './model'
 import { openingGeometry } from './ops'
@@ -17,6 +18,7 @@ function Door({ doc, e, tx, z, sel }: { doc: Doc; e: Extract<Entity, { kind: 'do
     const o = 2.5, p = (q: Point, k: number) => ({ x: q.x + n.x * k, y: q.y + n.y * k })
     return <g data-open={e.id} opacity={.95}>{gap}{[-o, 0, o].map(k => <line key={k} x1={p(a, k).x} y1={p(a, k).y} x2={p(b, k).x} y2={p(b, k).y} stroke={col} strokeWidth={1.4} />)}</g>
   }
+  if (e.sliding) return <g data-open={e.id}>{gap}<line x1={a.x} y1={a.y} x2={(a.x+b.x)/2} y2={(a.y+b.y)/2} stroke={col} strokeWidth={2}/><line x1={(a.x+b.x)/2+n.x*3} y1={(a.y+b.y)/2+n.y*3} x2={b.x+n.x*3} y2={b.y+n.y*3} stroke={col} strokeWidth={2}/></g>
   // hinged door: leaf perpendicular to the wall at the hinge, quarter-circle swing to the other jamb
   const hinge = e.hinge === 'start' ? a : b, free = e.hinge === 'start' ? b : a
   const lead = { x: hinge.x + n.x * side * wpx, y: hinge.y + n.y * side * wpx }
@@ -40,7 +42,7 @@ function Shape({ doc, e, tx, z, sel, bad }: { doc: Doc; e: Entity; tx: Tx; z: nu
     case 'circle': { const c = tx(e.c); return <circle cx={c.x} cy={c.y} r={e.r * z} {...common} fill={fill} /> }
     case 'arc': { const c = tx(e.c), r = e.r * z, p = (d: number) => ({ x: c.x + r * Math.cos(d * Math.PI / 180), y: c.y + r * Math.sin(d * Math.PI / 180) }), s = p(e.a0), t = p(e.a1), large = ((e.a1 - e.a0 + 360) % 360) > 180 ? 1 : 0; return <path d={`M${s.x} ${s.y}A${r} ${r} 0 ${large} 1 ${t.x} ${t.y}`} {...common} /> }
     case 'free': return <path d={path(e.pts, tx, false)} stroke={col} strokeWidth={e.width} fill="none" strokeLinecap="round" strokeLinejoin="round" opacity={.9} />
-    case 'text': { const a = tx(e.at); return <text x={a.x} y={a.y} fontSize={Math.max(11, e.size * z)} fill={col} style={{ unicodeBidi: 'plaintext' }}>{e.text}</text> }
+    case 'text': return <Annotation item={e} at={tx(e.at)} size={Math.max(11,e.size*z)} color={col} />
     case 'door': case 'window': return <Door doc={doc} e={e} tx={tx} z={z} sel={sel} />
   }
 }

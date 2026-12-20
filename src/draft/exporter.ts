@@ -7,13 +7,16 @@
  *
  * All document geometry is in centimetres (1 unit = 1 cm).
  */
-import { PROJECT_TYPES, areaOf, byId, corners, formatMm, perimeterOf, shoelace, uid } from './model.ts'
+import { PROJECT_TYPES, areaOf, corners, formatMm, perimeterOf, shoelace, uid } from './model.ts'
+import { evalDim, wallOf } from './ops'
+import { edge, edgeAngle, type Constraint, type EdgeRef, type Rule } from './cad'
 import type { Anchor, Arc, Dim, Doc, Entity, Meas, Opening, Point, ProjectType, Role, Unit, WallSide, Wardrobe } from './model.ts'
 
 /* ============================== options ============================== */
 export type ExportOptions = {
   paper: 'A4' | 'A3' | 'fit'; orientation: 'portrait' | 'landscape'
   dimensions: boolean; estimated: boolean; confirmed: boolean; annotations: boolean
+  furnitureDimensions?: boolean
   grid: boolean; names: boolean; scale: boolean; areas: boolean; titleBlock: boolean
   notes: string; unit: Unit; projectName: string; date: string; background: 'white' | 'dark'
 }
@@ -45,31 +48,10 @@ function ringOf(e: Entity): Point[] | null {
   if (e.kind === 'poly') return e.pts
   return null
 }
-/** Wall of a host room: start/end points of the wall and the unit normal pointing INTO the room. */
-function wallOf(host: Entity | undefined, side: WallSide | number): { a: Point; b: Point; n: Point } | null {
-  if (!host) return null
-  const ring = ringOf(host)
-  if (!ring || ring.length < 2) return null
-  let i: number
-  if (typeof side === 'number') {
-    if (host.kind !== 'poly' || !Number.isInteger(side) || side < 0 || side >= ring.length) return null
-    if (!host.closed && side >= ring.length - 1) return null
-    i = side
-  } else {
-    if (host.kind === 'poly') return null
-    const idx = { top: 0, right: 1, bottom: 2, left: 3 }[side]
-    if (idx === undefined) return null
-    i = idx
-  }
-  const a = ring[i], b = ring[(i + 1) % ring.length]
-  const d = unit(sub(b, a))
-  let n = { x: -d.y, y: d.x }
-  if (shoelace(ring) < 0) n = mul(n, -1)
-  return { a, b, n }
-}
 /** Drawing primitives of a door/window: shared by the SVG and DXF writers. */
 function openingPrims(doc: Doc, op: Opening): Prim[] {
-  const wall = wallOf(byId(doc, op.host), op.side)
+  const frame = wallOf(doc, op)
+  const wall = frame && {a:frame.a,b:frame.b,n:frame.normal}
   if (!wall) return []
   const d = unit(sub(wall.b, wall.a))
   const wl = len(sub(wall.b, wall.a))
@@ -147,29 +129,7 @@ function wrapText(s: string, maxChars: number, maxLines: number): string[] {
   return lines
 }
 
-function anchorPoint(doc: Doc, an: Anchor): Point | null {
-  const at = an.at
-  if (typeof at === 'object' && 'point' in at) return at.point
-  const e = byId(doc, an.id)
-  if (!e) return null
-  const ring = ringOf(e)
-  if (typeof at === 'object' && 'vertex' in at) return ring?.[at.vertex] ?? null
-  if (typeof at === 'object' && 'edge' in at) {
-    if (!ring) return null
-    const a = ring[at.edge], b = ring[(at.edge + 1) % ring.length]
-    return a && b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : null
-  }
-  if (at === 'center') {
-    if (e.kind === 'circle' || e.kind === 'arc') return e.c
-    if (e.kind === 'text') return e.at
-    const pts = ring ?? (e.kind === 'free' ? e.pts : null)
-    if (!pts || !pts.length) return null
-    const xs = pts.map(p => p.x), ys = pts.map(p => p.y)
-    return { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }
-  }
-  const idx = ({ v0: 0, v1: 1, v2: 2, v3: 3 } as Record<string, number>)[at]
-  return idx !== undefined && ring && (e.kind === 'rect' || e.kind === 'wardrobe') ? ring[idx] : null
-}
+
 
 export function docToSvg(doc: Doc, o: ExportOptions): { svg: string; width: number; height: number; scaleText: string } {
   const dark = o.background === 'dark'
@@ -221,7 +181,7 @@ export function docToSvg(doc: Doc, o: ExportOptions): { svg: string; width: numb
     const tr = p.rot ? ` transform="rotate(${f(p.rot)} ${f(x)} ${f(y)})"` : ''
     return `<text x="${f(x)}" y="${f(y)}" font-size="${f(size)}" text-anchor="${anchor}" fill="${p.fill ?? pal.ink}" direction="${rtl ? 'rtl' : 'ltr'}" style="unicode-bidi:plaintext"${p.bold ? ' font-weight="bold"' : ''}${tr}>${esc(s)}</text>`
   }
-  const stroke = (w: number, c: string, dash?: string) => `stroke="${c}" stroke-width="${f(mm(w))}" stroke-linejoin="round" stroke-linecap="round"${dash ? ` stroke-dasharray="${dash.split(',').map(d => f(mm(Number(d)))).join(',')}"` : ''}`
+  const stroke = (w: number, c: string, dash?: string, cap: 'round' | 'butt' = 'round') => `stroke="${c}" stroke-width="${f(mm(w))}" stroke-linejoin="round" stroke-linecap="${cap}"${dash ? ` stroke-dasharray="${dash.split(',').map(d => f(mm(Number(d)))).join(',')}"` : ''}`
   const poly = (ps: Point[]) => ps.map(p => `${f(p.x)},${f(p.y)}`).join(' ')
   const label = (cm: number, m?: Meas | null) => `${formatMm(m ? m.mm : Math.round(cm * 10), o.unit)} ${o.unit}`
   const allow = (confirmed: boolean) => o.dimensions && (confirmed ? o.confirmed : o.estimated)
@@ -261,7 +221,7 @@ export function docToSvg(doc: Doc, o: ExportOptions): { svg: string; width: numb
     if (e.role === 'reference') return { w: 0.25, fill: 'none', dash: '1.5,1.5' }
     return { w: 0.35, fill: pal.fill, dash: undefined }
   }
-  const order: Record<string, number> = { room: 0, wall: 1, cutout: 2, furniture: 3, custom: 3, opening: 4, reference: 5, annotation: 6 }
+  const order: Record<string, number> = { room: 0, wall: 1, furniture: 2, custom: 2, cutout: 3, opening: 4, reference: 5, annotation: 6 }
   const sorted = ents.slice().sort((p, q) => (order[p.role] ?? 3) - (order[q.role] ?? 3))
   const dimAfter: (() => void)[] = []
   const labelsAfter: string[] = []
@@ -269,6 +229,7 @@ export function docToSvg(doc: Doc, o: ExportOptions): { svg: string; width: numb
   for (const e of sorted) {
     const st = style(e)
     const fillFor = e.role === 'wall' ? pal.ink : st.fill
+    const detail=o.furnitureDimensions!==false||e.role==='room'||e.role==='wall'
     if (e.kind === 'rect' || e.kind === 'wardrobe') {
       const c = corners(e)
       out.push(`<polygon points="${poly(c)}" fill="${fillFor}" ${stroke(st.w, pal.ink, st.dash)}/>`)
@@ -276,7 +237,7 @@ export function docToSvg(doc: Doc, o: ExportOptions): { svg: string; width: numb
         const d = wardrobeDivisions(e)
         if (d.length) out.push(`<path d="${d.map(l => `M${f(l.a.x)} ${f(l.a.y)}L${f(l.b.x)} ${f(l.b.y)}`).join('')}" fill="none" ${stroke(0.25, pal.ink)}/>`)
       }
-      if (e.role !== 'annotation' && e.role !== 'reference') {
+      if (detail && e.role !== 'annotation' && e.role !== 'reference') {
         const wc = !!e.mw, dc = !!e.md
         dimAfter.push(() => {
           if (allow(wc)) dimension(c[0], c[1], outwardOf(c, c[0], c[1]), label(e.w, e.mw), wc)
@@ -287,11 +248,13 @@ export function docToSvg(doc: Doc, o: ExportOptions): { svg: string; width: numb
       out.push(e.closed
         ? `<polygon points="${poly(e.pts)}" fill="${fillFor}" ${stroke(st.w, pal.ink, st.dash)}/>`
         : `<polyline points="${poly(e.pts)}" fill="none" ${stroke(st.w, pal.ink, st.dash)}/>`)
-      if (e.role !== 'annotation' && e.role !== 'reference') {
+      if (detail && e.role !== 'annotation' && e.role !== 'reference') {
         const segs = e.closed ? e.pts.length : e.pts.length - 1
         dimAfter.push(() => {
+          if(allow(false))for(const f of e.fillets??[])labelsAfter.push(txt(f.center.x,f.center.y,'R'+label(f.radius),mm(2.7),{fill:pal.est}))
           for (let i = 0; i < segs; i++) {
             const a = e.pts[i], b = e.pts[(i + 1) % e.pts.length], conf = !!e.me[i]
+            if(e.fillets?.some(f=>f.segments.includes(i)))continue
             if (len(sub(b, a)) < (conf ? 1 : 8) || !allow(conf)) continue
             dimension(a, b, outwardOf(e.pts, a, b), label(len(sub(b, a)), e.me[i]), conf)
           }
@@ -300,17 +263,21 @@ export function docToSvg(doc: Doc, o: ExportOptions): { svg: string; width: numb
     } else if (e.kind === 'circle') {
       out.push(`<circle cx="${f(e.c.x)}" cy="${f(e.c.y)}" r="${f(e.r)}" fill="${fillFor}" ${stroke(st.w, pal.ink, st.dash)}/>`)
       const conf = !!e.mr
-      if (allow(conf)) labelsAfter.push(txt(e.c.x, e.c.y + mm(3.2), `Ø ${label(e.r * 2, e.mr ? { ...e.mr, mm: e.mr.mm * 2 } : null)}`, mm(2.6), { fill: conf ? pal.conf : pal.est }))
+      if (detail && allow(conf)) labelsAfter.push(txt(e.c.x, e.c.y + mm(3.2), `Ø ${label(e.r * 2, e.mr ? { ...e.mr, mm: e.mr.mm * 2 } : null)}`, mm(2.6), { fill: conf ? pal.conf : pal.est }))
     } else if (e.kind === 'arc') {
       out.push(`<path d="${arcPath(e.c, e.r, e.a0, e.a1)}" fill="none" ${stroke(0.4, pal.ink)}/>`)
+      if(detail&&allow(!!e.mr))labelsAfter.push(txt(e.c.x,e.c.y,'R'+label(e.r,e.mr),mm(2.7),{fill:e.mr?pal.conf:pal.est}))
     } else if (e.kind === 'free') {
       out.push(`<polyline points="${poly(e.pts)}" fill="none" ${stroke(0.3, pal.ink)}/>`)
     } else if (e.kind === 'text') {
-      out.push(txt(e.at.x, e.at.y, e.text, Math.max(e.size, mm(1.8)), { anchor: 'start' }))
+      const size=Math.max(e.size,mm(1.8))
+      const color=e.color&&/^#[\da-f]{6}$/i.test(e.color)?e.color:undefined
+      const rows=e.text.split('\n').map((row,i)=>txt(e.at.x,e.at.y+i*size*1.25,row,size,{anchor:e.align,fill:color,bold:e.bold})).join('')
+      out.push(e.rotation?`<g transform="rotate(${e.rotation} ${f(e.at.x)} ${f(e.at.y)})">${rows}</g>`:rows)
     } else {
       for (const p of openingPrims(doc, e)) {
         if (p.t === 'arc') out.push(`<path d="${arcPath(p.c, p.r, p.a0, p.a1)}" fill="none" ${stroke(0.2, pal.ink, '1.5,1')}/>`)
-        else if (p.kind === 'gap') out.push(`<line x1="${f(p.a.x)}" y1="${f(p.a.y)}" x2="${f(p.b.x)}" y2="${f(p.b.y)}" ${stroke(e.role === 'room' ? 0.9 : 1.1, pal.bg)} stroke-linecap="butt"/>`)
+        else if (p.kind === 'gap') out.push(`<line x1="${f(p.a.x)}" y1="${f(p.a.y)}" x2="${f(p.b.x)}" y2="${f(p.b.y)}" ${stroke(e.role === 'room' ? 0.9 : 1.1, pal.bg, undefined, 'butt')}/>`)
         else out.push(`<line x1="${f(p.a.x)}" y1="${f(p.a.y)}" x2="${f(p.b.x)}" y2="${f(p.b.y)}" ${stroke(p.kind === 'leaf' ? 0.5 : 0.3, pal.ink)}/>`)
       }
     }
@@ -323,27 +290,29 @@ export function docToSvg(doc: Doc, o: ExportOptions): { svg: string; width: numb
         const wmm = (Math.max(...cxs) - Math.min(...cxs)) * k
         if (wmm >= 10) {
           const fs = mm(Math.min(3, Math.max(1.8, wmm / 14))), lines: { s: string; bold?: boolean }[] = []
-          if (o.names && e.name) lines.push({ s: e.name, bold: true })
+          if (o.names && e.name && !(e.role==='room'&&o.titleBlock&&e.name===doc.name) && !(e.role==='cutout'&&e.parent&&!detail)) lines.push({ s: e.name, bold: true })
           if (o.areas) {
             const ar = areaOf(e), pm = perimeterOf(e)
             if (ar !== null && e.role !== 'cutout') lines.push({ s: `${(ar / 10000).toFixed(2)} m²` })
             if (pm !== null) lines.push({ s: `P ${formatMm(Math.round(pm * 10), o.unit)} ${o.unit}` })
           }
-          lines.forEach((l, i) => labelsAfter.push(txt(cx, cy + (i - (lines.length - 1) / 2) * fs * 1.25 + fs * 0.35, l.s, fs, { bold: l.bold })))
+          const bordered=doc.entities.some(c=>c.parent===e.id&&c.role==='cutout')
+          lines.forEach((l, i) => labelsAfter.push(txt(bordered?Math.min(...cxs)+mm(2):cx, (bordered?Math.min(...cys)+mm(4):cy) + (i - (lines.length - 1) / 2) * fs * 1.25 + fs * 0.35, l.s, fs, { bold: l.bold,anchor:bordered?'start':'middle' })))
         }
       }
     }
   }
   /* persistent dimensions (Doc.dims) */
   for (const d of doc.dims as Dim[]) {
-    const a = anchorPoint(doc, d.a), b = anchorPoint(doc, d.b)
-    if (!a || !b) continue
-    const conf = !!d.meas
-    if (!allow(conf)) continue
-    const q = d.mode === 'h' ? { x: b.x, y: a.y } : d.mode === 'v' ? { x: a.x, y: b.y } : b
-    const dv = sub(q, a)
-    const label_ = d.label ? d.label : label(len(dv), d.meas)
-    dimAfter.push(() => dimension(a, q, { x: -dv.y, y: dv.x }, label_, conf, 12))
+    const value=evalDim(doc,d)
+    const conf=!!d.meas
+    if(!value||!allow(conf))continue
+    const {pa,projected}=value,dv=sub(projected,pa)
+    dimAfter.push(()=>dimension(pa,projected,{x:-dv.y,y:dv.x},label(value.value,d.meas),conf,12))
+  }
+  if(o.dimensions)for(const angular of doc.angles??[]){
+    const a=edge(doc,angular.a), angle=edgeAngle(doc,angular.a,angular.b)
+    if(a&&angle!==null)labelsAfter.push(txt((a[0].x+a[1].x)/2,(a[0].y+a[1].y)/2-mm(3),angle.toFixed(1)+'°',mm(2.7),{fill:pal.conf}))
   }
   dimAfter.forEach(fn => fn())
   out.push(...labelsAfter)
@@ -431,7 +400,14 @@ export function docToDxf(doc: Doc): string {
     else if (e.kind === 'free') ring(layer, e.pts, false)
     else if (e.kind === 'circle') circle(layer, e.c, e.r)
     else if (e.kind === 'arc') arc(layer, e.c, e.r, e.a0, e.a1)
-    else if (e.kind === 'text') { push(0, 'TEXT'); push(8, layer); push(10, dxfNum(e.at.x)); push(20, Y(e.at.y)); push(30, 0); push(40, dxfNum(e.size)); push(1, dxfText(e.text)) }
+    else if (e.kind === 'text') {
+      const r=(e.rotation??0)*Math.PI/180
+      e.text.split('\n').forEach((row,i)=>{
+        const shift=i*e.size*1.25
+        push(0,'TEXT');push(8,layer);push(10,dxfNum(e.at.x-shift*Math.sin(r)));push(20,Y(e.at.y+shift*Math.cos(r)));push(30,0)
+        push(40,dxfNum(e.size));push(50,dxfNum(-(e.rotation??0)));push(1,dxfText(row))
+      })
+    }
     else for (const p of openingPrims(doc, e)) { if (p.t === 'line') line(layer, p.a, p.b); else arc(layer, p.c, p.r, p.a0, p.a1) }
   }
   push(0, 'ENDSEC'); push(0, 'EOF')
@@ -547,7 +523,9 @@ function parseEntity(raw: unknown, used: Set<string>): { e: Entity | null; why?:
       if (!ps || ps.length < 2) return { e: null, why: 'poly needs at least 2 valid points' }
       const closed = raw.closed === true && ps.length >= 3
       const me: (Meas | null)[] = ps.map((_, i) => Array.isArray(raw.me) ? parseMeas(raw.me[i]) : null)
-      e = { ...base, kind: 'poly', pts: ps, closed, me, ...(reqNum(raw.h, 0) !== null ? { h: reqNum(raw.h, 0) as number } : {}), ...(reqNum(raw.thickness, 0) !== null ? { thickness: reqNum(raw.thickness, 0) as number } : {}) }
+      const fillets=Array.isArray(raw.fillets)?raw.fillets.filter(isRec).flatMap(f=>{const center=parsePoint(f.center),radius=reqNum(f.radius,.001);return center&&radius!==null&&Array.isArray(f.segments)&&f.segments.every(i=>Number.isInteger(i)&&i>=0&&i<ps.length)?[{center,radius,segments:f.segments as number[]}]:[]}):undefined
+      const pendingReadings=isRec(raw.pendingReadings)?Object.fromEntries(Object.entries(raw.pendingReadings).flatMap(([i,m])=>{const v=parseMeas(m);return v&&Number.isInteger(+i)&&+i>=0&&+i<ps.length?[[i,v]]:[]})):undefined
+      e = { ...base, kind: 'poly', pts: ps, closed, me, ...(fillets?{fillets}:{}),...(pendingReadings?{pendingReadings}:{}), ...(reqNum(raw.h, 0) !== null ? { h: reqNum(raw.h, 0) as number } : {}), ...(reqNum(raw.thickness, 0) !== null ? { thickness: reqNum(raw.thickness, 0) as number } : {}) }
       break
     }
     case 'circle': {
@@ -565,7 +543,10 @@ function parseEntity(raw: unknown, used: Set<string>): { e: Entity | null; why?:
     case 'text': {
       const at = parsePoint(raw.at)
       if (!at || typeof raw.text !== 'string') return { e: null, why: 'text needs at and text' }
-      e = { ...base, kind: 'text', at, text: raw.text.slice(0, 2000), size: optNum(raw.size, 12, 0.1, 10000) }
+      e = { ...base, kind: 'text', at, text: raw.text.slice(0, 2000), size: optNum(raw.size, 12, 0.1, 10000),
+        ...(typeof raw.color==='string'&&/^#[0-9a-f]{6}$/i.test(raw.color)?{color:raw.color}:{}),
+        ...(raw.align==='start'||raw.align==='middle'||raw.align==='end'?{align:raw.align}:{}),
+        ...(raw.bold===true?{bold:true}:{}), ...(typeof raw.rotation==='number'&&Number.isFinite(raw.rotation)?{rotation:raw.rotation}:{}) }
       break
     }
     case 'free': {
@@ -590,9 +571,10 @@ function parseEntity(raw: unknown, used: Set<string>): { e: Entity | null; why?:
     case 'wardrobe': {
       const x = reqNum(raw.x), y = reqNum(raw.y), w = reqNum(raw.w, 0), d = reqNum(raw.d, 0)
       if (x === null || y === null || w === null || d === null) return { e: null, why: 'wardrobe needs x, y, w, d' }
+      const compartments=Array.isArray(raw.compartments)?raw.compartments.slice(0,12).filter(isRec).map(c=>({width:optNum(c.width,60,1),shelves:Math.round(optNum(c.shelves,0,0,20)),drawers:Math.round(optNum(c.drawers,0,0,10)),hanging:c.hanging===true})):undefined
       const n = (k: string, def: number, hi: number) => Math.round(optNum(raw[k], def, 0, hi))
       e = {
-        ...base, kind: 'wardrobe', x, y, rot: optNum(raw.rot, 0, -3600, 3600), w, d, h: optNum(raw.h, 240, 0), upperH: optNum(raw.upperH, 0, 0),
+        ...base, kind: 'wardrobe', x, y, ...(compartments?{compartments}:{}), rot: optNum(raw.rot, 0, -3600, 3600), w, d, h: optNum(raw.h, 240, 0), upperH: optNum(raw.upperH, 0, 0),
         upperDoors: n('upperDoors', 0, 40), lowerDoors: n('lowerDoors', 2, 40), panel: optNum(raw.panel, 2, 0, 1000), shelves: n('shelves', 0, 100), drawers: n('drawers', 0, 100),
         ...mOpt('mw'), ...mOpt('md'), ...mOpt('mh'), ...mOpt('mu'),
       }
@@ -646,11 +628,21 @@ function parseDocValue(raw: unknown, index: number, warnings: string[]): Doc | n
     const d = parseDim(r, dimUsed)
     if (d) dims.push(d); else warnings.push(`"${name}": dimension ${i + 1} dropped (invalid anchors).`)
   })
+  const ref=(r:unknown):EdgeRef|null=>isRec(r)&&typeof r.id==='string'&&used.has(r.id)&&typeof r.index==='number'&&Number.isInteger(r.index)&&r.index>=0?{id:r.id,index:r.index}:null
+  const rules:Rule[]=['horizontal','vertical','equal','parallel','perpendicular','coincident']
+  const constraints:Constraint[]=Array.isArray(raw.constraints)?raw.constraints.slice(0,MAX_ENTITIES).filter(isRec).flatMap(c=>{
+    const a=ref(c.a),b=ref(c.b),rule=c.rule as Rule
+    return a&&rules.includes(rule)&&(b||rule==='horizontal'||rule==='vertical')?[{a,b:b??undefined,rule}]:[]
+  }):[]
+  const angles=Array.isArray(raw.angles)?raw.angles.slice(0,MAX_ENTITIES).filter(isRec).flatMap(c=>{
+    const a=ref(c.a),b=ref(c.b);return a&&b?[{a,b,id:str(c.id,uid(),200)}]:[]
+  }):[]
+  const labelOff=isRec(raw.labelOff)?Object.fromEntries(Object.entries(raw.labelOff).filter((entry):entry is [string,number]=>typeof entry[1]==='number'&&Number.isFinite(entry[1]))):undefined
   const now = Date.now()
   const type: ProjectType = typeof raw.type === 'string' && raw.type in PROJECT_TYPES ? raw.type as ProjectType : 'free'
   return {
     v: 2, id: uid(), name, type, created: optNum(raw.created, now, 0, 1e15), updated: optNum(raw.updated, now, 0, 1e15),
-    entities, dims, ...(typeof raw.notes === 'string' ? { notes: raw.notes.slice(0, 5000) } : {}),
+    entities, dims, ...(constraints.length?{constraints}:{}),...(angles.length?{angles}:{}),...(labelOff?{labelOff}:{}), ...(typeof raw.notes === 'string' ? { notes: raw.notes.slice(0, 5000) } : {}),
   }
 }
 

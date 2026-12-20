@@ -87,7 +87,7 @@ keep the two files in sync.
   `ops.ts` = pure edits (setMeasurement, setDim moves only the non-fixed object, openings, cutouts, rectilinear `slideEdge`),
   `edit.ts` = split/offset/fillet/chamfer/join/convert, `geom.ts` = snapping/hit-testing, `Canvas.tsx` = pointer/Pencil
   gestures, `Keypad.tsx` = floating dark keypad, `dimsLayout.ts` = dimension labels, `exporter.ts`/`ExportPanel.tsx` =
-  SVG/PNG/PDF-print/DXF/JSON, `convert.ts` = Create Room (rectangles only; irregular rooms stay in Draft, never approximated),
+  SVG/PNG/PDF-print/DXF/JSON, `convert.ts` + `GenerateRoom.tsx` = reviewed Draft-to-3D conversion with polygon geometry, wall-relative openings and object mapping,
   `WardrobeViews.tsx`. Never touch `wardrobe.ts` from Draft; pointer events only; palm touches ignored while the pen is down),
   `style.css` (desktop styles first, then the `@media (max-width:820px)` mobile
   section at the end).
@@ -112,3 +112,24 @@ Pushing to `main` deploys https://mohammed-hossam11.github.io/roomform/ via
   Pages base path `/roomform/` working, and must never delete or reset saved
   room data in LocalStorage.
 - Report the commit hash and whether the deployment could be verified.
+
+
+## Phase 3 geometry and model export
+
+- `roomBoundary.ts` defines the finished interior outline in centimeters and wall joins outside it.
+  `roomSurfaces.ts` partitions walls around openings. `PlanArt.tsx`, `geometry.ts` and
+  `Polygon3D.tsx` consume that boundary. Rooms saved without a boundary keep their
+  rectangular wall behavior. Change a generated outline in Draft and generate a new room.
+- Draft works with the existing v2 storage key. Phase 3 fields are optional. Studio
+  recovery writes a backup before it saves a partially recovered studio.
+- GLB, glTF, USDZ and OBJ/MTL export use the same model geometry as the editor.
+  Model units are meters. OBJ carries material colors. GLB and glTF are the preferred
+  formats for full materials. USDZ uses Quick Look compatibility mode. The Quick Look
+  link requires validation on physical Apple devices. Editor door animation stays in RoomForm.
+  Use project JSON for editable room data. STL requires a separate watertight-mesh workflow.
+- `npm test` runs geometry and regression tests. With Playwright installed and a
+  production preview running at `http://127.0.0.1:4173/roomform/`, run
+  `npx tsx tests/phase3.browser.mjs`. Install Playwright separately for a clean checkout
+  with `npm install --no-save playwright` and install Chromium and WebKit binaries.
+  The browser test uses isolated contexts and writes screenshots and sample exports
+  to ignored paths. Set `ROOMFORM_WEBKIT_EXECUTABLE` to use an existing WebKit binary.

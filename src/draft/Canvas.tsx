@@ -1,9 +1,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type PointerEvent as RPE, type ReactElement } from 'react'
-import { byId, corners, entityPoints, newCircle, newPoly, newRect, PROJECT_TYPES, tidy, tidyPt, uid, type Anchor, type Dim, type Doc, type Entity, type Opening, type Point, type Poly, type Rect, type Role, type Unit, type Wardrobe } from './model'
+import { bboxOf, byId, cmToMm, corners, entityPoints, newCircle, newPoly, newRect, PROJECT_TYPES, tidy, tidyPt, uid, type Anchor, type Dim, type Doc, type Entity, type Opening, type Point, type Poly, type Rect, type Role, type Unit, type Wardrobe } from './model'
 import { closestOnSegment, dist, extendSegment, hitTest, isSimplePolygon, snapPoint, trimSegment, type SnapResult } from './geom'
-import { deleteEntities, family, moveEntities, newOpening, openingGeometry, validateOpening, wallHit, type Target } from './ops'
+import { deleteEntities, family, moveEntities, newOpening, openingGeometry, rotateEntity, validateOpening, wallHit, type Target } from './ops'
 import { dimItems, layoutDims, type Placed } from './dimsLayout'
 import Shapes from './Shapes'
+import { arcThrough, edge, edgeAngle } from './cad'
+import ObjectLabels from './ObjectLabels'
 import type { InputMode, Prefs } from './store'
 import { PICK_TOOLS, TOOL_HINT, type Tool } from './tools'
 
@@ -17,7 +19,10 @@ export type CanvasProps = {
   onEdit(t: Target, anchor: Point | null): void
   onNotice(msg: string): void
   onTool(t: Tool): void
+  dimType: 'dist'|'h'|'v'|'circR'|'circD'
   onText(at: Point): void
+  onTextEdit(item: import('./model').Text): void
+  onAngle(id: string): void
   onLabelOff(key: string, off: number): void
   onPolyOpen(open: boolean): void
   onPick(tool: Tool, hit: { id: string; part: 'vertex' | 'edge' | 'body'; index: number }, at: Point, screen: Point): void
@@ -30,6 +35,8 @@ type G =
   | { k: 'draw'; down: Point; moved: number; type: string; start: Point }
   | { k: 'move'; down: Point; moved: number; type: string; startW: Point; ids: string[]; base: Doc; primary: string; anchors: Point[] }
   | { k: 'vertex' | 'corner' | 'radius'; down: Point; moved: number; type: string; base: Doc; id: string; idx: number }
+  | { k: 'rotate'; down: Point; moved: number; type: string; base: Doc; id: string; pivot: Point; angle: number }
+  | { k: 'opening'; down: Point; moved: number; type: string; base: Doc; item: Opening; start: Point }
   | { k: 'free'; down: Point; moved: number; type: string; pts: Point[] }
 const clampZoom = (v: number) => Math.max(.02, Math.min(60, v))
 const mid = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
@@ -49,6 +56,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   const [pen, setPen] = useState(false)
   const pointers = useRef(new Map<number, Entry>()).current
   const g = useRef<G | null>(null)
+  const textTap = useRef({ id:'', at:0 }), edgeTap=useRef({key:'',at:0})
   const penDown = useRef(false), penSeen = useRef(false), alt = useRef(false), moved = useRef(false)
   const docRef = useRef(doc); docRef.current = doc
   const shown = live ?? doc
@@ -146,11 +154,11 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   const slop = (type: string) => type === 'touch' ? 10 : 6
   const tolPx = (type: string) => type === 'touch' ? 20 : 10
   const roleFor = (d: Doc): Role => { const base = PROJECT_TYPES[d.type].defaultRole; return base === 'room' && d.entities.some(e => e.role === 'room') ? 'furniture' : base }
-  const nameFor = (d: Doc, role: Role, what: string) => role === 'room' ? 'Room' : `${what} ${d.entities.filter(e => e.kind !== 'door' && e.kind !== 'window').length + 1}`
+  const nameFor = (d: Doc, role: Role, what: string) => role === 'room' ? 'Room' : d.type === 'countertop'&&what==='Object' ? 'Countertop' : `${what==='Object'?'Furniture':what} ${d.entities.filter(e => e.kind !== 'door' && e.kind !== 'window').length + 1}`
   function snap(w: Point, type: string, from?: Point, exclude: string[] = []): SnapResult {
-    if (alt.current) return { point: { x: Math.round(w.x * 10) / 10, y: Math.round(w.y * 10) / 10 }, kind: 'none', guides: [] }
+    if (alt.current || prefs.snapEnabled === false) return { point: { x: Math.round(w.x * 10) / 10, y: Math.round(w.y * 10) / 10 }, kind: 'none', guides: [] }
     const s = prefs.snap, z = viewRef.current.z
-    const r = snapPoint(docRef.current, w, { tol: tolPx(type) * (type === 'touch' ? 1.2 : 1) / z, exclude, from, endpoint: s.endpoint, midpoint: s.midpoint, intersection: s.intersection, center: s.center, perpendicular: s.perpendicular && !!from, align: s.align, angle: s.angle && !!from, angleStep: s.angleStep, grid: s.grid, gridSize: prefs.gridSize })
+    const r = snapPoint(docRef.current, w, { tol: tolPx(type) * (type === 'touch' ? 1.2 : 1) / z, exclude, from, endpoint: s.endpoint, midpoint: s.midpoint, intersection: s.intersection, center: s.center, perpendicular: s.perpendicular && !!from, align: s.align, angle: s.angle && !!from, angleStep: s.angleStep, edge: true, grid: s.grid, gridSize: prefs.gridSize })
     return r.kind === 'none' ? { ...r, point: { x: Math.round(w.x * 10) / 10, y: Math.round(w.y * 10) / 10 } } : r
   }
   /** Doors and windows have no area of their own: hit them by distance to their opening line. */
@@ -218,6 +226,21 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     if (t === 'select') {
       const oid = openingAt(d, w, tol), h = oid ? null : hitTest(d, w, tol), id = oid ?? h?.id
       if (!id) return p.onSelect([])
+      const ent = byId(d,id)
+      if (ent?.kind === 'text') {
+        const now = performance.now()
+        if (textTap.current.id === id && now-textTap.current.at < 430) { p.onTextEdit(ent); textTap.current = {id:'',at:0}; return }
+        textTap.current = {id,at:now}
+      }
+      if(h?.part==='edge'&&ent&&prefs.dimMode==='hidden'){
+        const key=id+':'+h.index, now=performance.now()
+        if(edgeTap.current.key===key&&now-edgeTap.current.at<430){
+          const type=h.index%2===0?'W':'D'
+          const target:Target|null=ent.kind==='poly'?{kind:'polyEdge',id,index:h.index}:ent.kind==='rect'?{kind:`rect${type}`,id}:ent.kind==='wardrobe'?{kind:`ward${type}`,id}:ent.kind==='circle'||ent.kind==='arc'?{kind:'circR',id}:null
+          if(target){p.onEdit(target,screen);edgeTap.current={key:'',at:0};return}
+        }
+        edgeTap.current={key,at:now}
+      }
       const sel = pRef.current.selection
       if (pRef.current.multi) p.onSelect(sel.includes(id) ? sel.filter(x => x !== id) : [...sel, id]); else p.onSelect([id])
     } else if (t === 'eraser') {
@@ -236,17 +259,34 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
       if (bad) return p.onNotice(bad)
       add(op, 'Placed'); p.onTool('select')
     } else if (t === 'text') p.onText(w)
-    else if (t === 'measure') {
+    else if (t === 'rotate') { const h=hitTest(d,w,tol);p.onSelect(h?[h.id]:[]) }
+    else if (t === 'arc') {
+      const a = snap(w,type), pts=draft?.tool==='arc'?draft.pts:[]
+      if(pts.length<2){setDraft({tool:'arc',pts:[...pts,a.point],cursor:a.point,snap:a});return}
+      const arc=arcThrough(pts[0],pts[1],a.point)
+      if(!arc){p.onNotice('Choose three distinct points that do not lie on one line.');return}
+      setDraft(null);add(arc);p.onTool('select')
+    }
+    else if (t === 'measure' || t === 'dimension') {
+      if(t==='dimension'&&(p.dimType==='circR'||p.dimType==='circD')){
+        const h=hitTest(d,w,tol),item=h&&byId(d,h.id)
+        if(!item||(item.kind!=='arc'&&item.kind!=='circle')){p.onNotice('Tap a circle or arc.');return}
+        p.onSelect([item.id]);p.onEdit({kind:p.dimType,id:item.id},screen);return
+      }
       const a = anchorFor(d, w, tol); if (!a) { setPending(null); return p.onNotice('Tap an object, wall or corner to measure from.') }
       if (!pending) return setPending({ anchor: a.anchor, point: a.point, id: a.id })
-      if (pending.id === a.id) { setPending(null); return p.onNotice('Pick a different object for the second point. Tap an edge label to change one object’s own size.') }
+      if (pending.id === a.id && t !== 'dimension') { setPending(null); return p.onNotice('Pick a different object for the second point. Tap an edge label to change one object’s own size.') }
       const ea = byId(d, pending.id)!, eb = byId(d, a.id)!
       const bothEdges = typeof pending.anchor.at === 'object' && 'edge' in pending.anchor.at && typeof a.anchor.at === 'object' && 'edge' in a.anchor.at
       const moves: 'a' | 'b' = ea.role === 'room' && eb.role !== 'room' ? 'b' : 'a'
-      const dim: Dim = { id: uid(), a: pending.anchor, b: a.anchor, mode: bothEdges ? 'perp' : 'dist', moves, label: `${ea.name} to ${eb.name}` }
+      const dim: Dim = { id: uid(), a: pending.anchor, b: a.anchor, mode: t === 'dimension' ? p.dimType === 'h' || p.dimType === 'v' ? p.dimType : 'dist' : bothEdges ? 'perp' : 'dist', moves, label: `${ea.name} to ${eb.name}` }
       setPending(null)
+      const key=(a:Anchor,b:Anchor)=>[JSON.stringify(a),JSON.stringify(b)].sort().join('|')
+      const existing=d.dims.find(x=>x.mode===dim.mode&&key(x.a,x.b)===key(dim.a,dim.b))
+      if(existing){p.onEdit({kind:'dim',id:existing.id},screen);return}
       p.onCommit({ ...d, updated: Date.now(), dims: [...d.dims, dim] }, 'Added distance')
-      p.onEdit({ kind: 'dim', id: dim.id }, screen)
+      if(t==='measure')p.onEdit({ kind: 'dim', id: dim.id }, screen)
+      else p.onSelect([a.id])
     } else if (t === 'trim' || t === 'extend') editLine(t, w, tol)
     else if (PICK_TOOLS.includes(t)) { const h = hitTest(d, w, tol * 1.4); if (!h) return p.onNotice('Tap an object or line.'); p.onPick(t, h, w, screen) }
   }
@@ -283,6 +323,15 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     if (e.kind === 'circle') return [{ kind: 'radius' as const, id: e.id, idx: 0, at: { x: e.c.x + e.r, y: e.c.y } }]
     return []
   }
+  function rotationHandle(d: Doc) {
+    const e=pRef.current.selection.length===1&&byId(d,pRef.current.selection[0])
+    if(!e||e.locked||e.kind==='door'||e.kind==='window'||pRef.current.tool!=='rotate')return null
+    const pts=entityPoints(e)
+    if(!pts.length)return null
+    const b=bboxOf(pts), pivot={x:b.x+b.w/2,y:b.y+b.d/2}
+    return {id:e.id,pivot,at:{x:pivot.x,y:b.y-25/viewRef.current.z}}
+  }
+
   function down(e: RPE<SVGSVGElement>) {
     if (e.button > 1) return
     if (e.pointerType === 'pen') penSeen.current = true
@@ -295,13 +344,16 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     const t = pRef.current.tool, d = docRef.current, w = toWorld(sp), type = e.pointerType, z = viewRef.current.z
     const base = { down: sp, moved: 0, type }
     if (e.button === 1 || t === 'pan') { g.current = { k: 'pan', ...base }; return }
-    if (!draws(type) && t !== 'select' && !(t === 'measure' || t === 'door' || t === 'window' || t === 'eraser' || t === 'text' || t === 'trim' || t === 'extend' || PICK_TOOLS.includes(t))) { g.current = { k: 'pan', ...base }; return }
+    const rotation=rotationHandle(d)
+    if(rotation&&draws(type)&&dist(toScreen(rotation.at),sp)<23){g.current={k:'rotate',...base,id:rotation.id,pivot:rotation.pivot,base:d,angle:Math.atan2(w.y-rotation.pivot.y,w.x-rotation.pivot.x)};return}
+    if (!draws(type) && t !== 'select' && !(t === 'measure'||t==='arc'||t==='rotate'||t==='dimension' || t === 'door' || t === 'window' || t === 'eraser' || t === 'text' || t === 'trim' || t === 'extend' || PICK_TOOLS.includes(t))) { g.current = { k: 'pan', ...base }; return }
     if (t === 'select') {
       const canEdit = draws(type)
       if (canEdit) {
         for (const h of handlesOf(d)) if (dist(toScreen(h.at), sp) < (type === 'touch' ? 24 : 13)) { g.current = { k: h.kind, ...base, base: d, id: h.id, idx: h.idx }; return }
       }
       const tol = tolPx(type) / z, oid = openingAt(d, w, tol), hit = oid ? null : hitTest(d, w, tol), id = oid ?? hit?.id
+      if(oid&&canEdit){const item=byId(d,oid) as Opening;if(!item.locked&&!item.mo&&!pRef.current.multi){p.onSelect([oid]);g.current={k:'opening',...base,base:d,item,start:w};return}}
       if (id && canEdit && !oid) {
         const ent = byId(d, id)!, sel = pRef.current.selection
         const ids = sel.includes(id) ? sel : [id]
@@ -329,7 +381,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     const t = pRef.current.tool
     if (!entry) {
       // hover (mouse / pen hover): show snap preview for drawing tools
-      if (e.pointerType !== 'touch' && ['line', 'rect', 'circle', 'poly', 'door', 'window'].includes(t)) {
+      if (e.pointerType !== 'touch' && ['line', 'rect', 'circle', 'poly', 'door', 'window','arc'].includes(t)) {
         const start = draft?.pts.length ? draft.pts[draft.pts.length - 1] : null
         const s = drawCursor(t, start, toWorld(sp), e.pointerType)
         setDraft(d => d && d.tool === t ? { ...d, cursor: s.point, snap: s } : { tool: t, pts: [], cursor: s.point, snap: s })
@@ -363,15 +415,41 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
         }
         if (!sn) { dx = Math.round(dx * 10) / 10; dy = Math.round(dy * 10) / 10 }
         const next = moveEntities(cur.base, cur.ids, tidy(dx), tidy(dy)); setLive(next)
-        setDraft(sn ? { tool: 'select', pts: [], cursor: sn.point, snap: sn } : null); break
+        setDraft({ tool: 'select', pts: [cur.startW], cursor: w, snap: sn }); break
+      }
+      case 'opening': {
+        if(cur.moved<slop(cur.type))break
+        const geometry=openingGeometry(cur.base,cur.item)
+        if(!geometry)break
+        const offset=tidy(Math.max(0,cur.item.offset+(w.x-cur.start.x)*geometry.dir.x+(w.y-cur.start.y)*geometry.dir.y))
+        const item={...cur.item,offset}
+        if(!validateOpening(cur.base,item))setLive({...cur.base,entities:cur.base.entities.map(e=>e.id===item.id?item:e)})
+        break
+      }
+      case 'rotate': {
+        if(cur.moved<slop(cur.type))break
+        const raw=(Math.atan2(w.y-cur.pivot.y,w.x-cur.pivot.x)-cur.angle)*180/Math.PI
+        const step=prefs.snapEnabled!==false&&prefs.snap.angle?prefs.snap.angleStep:1
+        const angle=Math.round(raw/step)*step
+        const r=rotateEntity(cur.base,cur.id,angle,cur.pivot)
+        if(r.ok)setLive(r.doc)
+        setDraft({tool:'rotate',pts:[cur.pivot,{x:angle,y:0}],cursor:w,snap:null})
+        break
       }
       case 'vertex': case 'corner': case 'radius': {
         if (cur.moved < slop(cur.type)) break
         const ent = byId(cur.base, cur.id)!, s = snap(w, cur.type, undefined, [cur.id]), q = s.point
         let next: Entity = ent
-        if (cur.k === 'vertex' && ent.kind === 'poly') next = { ...ent, pts: ent.pts.map((v, i) => i === cur.idx ? q : v), me: ent.me.map((m, i) => i === cur.idx || i === (cur.idx - 1 + ent.pts.length) % ent.pts.length ? null : m) }
+        if (cur.k === 'vertex' && ent.kind === 'poly') {
+          if(ent.me[cur.idx]||ent.me[(cur.idx-1+ent.pts.length)%ent.pts.length]){p.onNotice('Clear the confirmed reading before moving this corner.');break}
+          next={...ent,pts:ent.pts.map((v,i)=>i===cur.idx?q:v),fillets:undefined}
+        }
         else if (cur.k === 'radius' && ent.kind === 'circle') next = { ...ent, r: Math.max(1, tidy(dist(ent.c, q))), mr: null }
-        else if (cur.k === 'corner' && (ent.kind === 'rect' || ent.kind === 'wardrobe')) next = resizeBox(ent, cur.idx, q)
+        else if (cur.k === 'corner' && (ent.kind === 'rect' || ent.kind === 'wardrobe')) {
+          const resized=resizeBox(ent,cur.idx,q)
+          if(ent.mw&&cmToMm(resized.w)!==ent.mw.mm||ent.md&&cmToMm(resized.d)!==ent.md.mm){p.onNotice('Use the dimension label to change a confirmed size.');break}
+          next={...resized,mw:ent.mw,md:ent.md}
+        }
         setLive({ ...cur.base, entities: cur.base.entities.map(x => x.id === ent.id ? next : x) })
         setDraft({ tool: 'select', pts: [], cursor: q, snap: s }); break
       }
@@ -412,14 +490,14 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     // move / handle drags
     setDraft(null)
     const result = live; setLive(null)
-    if (isTap || !result) { if (cur.k === 'move' && isTap) tapAt(w, cur.type, sp); return }
+    if (isTap || !result) { if ((cur.k === 'move' || cur.k==='opening') && isTap) tapAt(w, cur.type, sp); return }
     const d = cur.base
     // validate: closed outlines must stay simple, openings must still fit
     const bad = result.entities.find(x => (x.kind === 'poly' && x.closed && !isSimplePolygon(x.pts)))
     if (bad) { p.onNotice('That would make the outline cross itself, so it was not changed.'); return }
     const broken = result.entities.find(x => (x.kind === 'door' || x.kind === 'window') && validateOpening(result, x))
     if (broken && !d.entities.some(x => x.id === broken.id && validateOpening(d, x as Opening))) { p.onNotice(`${broken.name} would no longer fit in its wall, so nothing was changed.`); return }
-    p.onCommit(result, cur.k === 'move' ? 'Moved' : 'Resized')
+    p.onCommit(result, cur.k === 'move' || cur.k==='opening' ? 'Moved' : cur.k==='rotate'?'Rotated':'Resized')
   }
   function cancel(e: RPE<SVGSVGElement>) { release(e.pointerId); if (!pointers.size) { g.current = null; setLive(null); setDraft(d => d && d.tool === 'poly' ? d : null) } setFreePts([]) }
 
@@ -438,7 +516,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   /* ---------- scene ---------- */
   const z = view.z
   const tx = (q: Point) => ({ x: q.x * z + view.x, y: q.y * z + view.y })
-  const items = useMemo(() => dimItems(shown, prefs.dimMode, p.selection, p.unit), [shown, prefs.dimMode, p.selection, p.unit])
+  const items = useMemo(() => dimItems(shown, prefs.dimMode, p.selection, p.unit, p.editingKey ?? ''), [shown, prefs.dimMode, p.selection, p.unit, p.editingKey])
   const placed = useMemo(() => layoutDims(items, q => ({ x: q.x * view.z + view.x, y: q.y * view.z + view.y }), size, shown.labelOff ?? {}, p.editingKey ?? ''), [items, view, size, shown.labelOff, p.editingKey])
   const bad = useMemo(() => {
     const ids: string[] = []
@@ -446,7 +524,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     return ids
   }, [shown, items])
   const selected = new Set(p.selection)
-  const hs = handlesOf(shown)
+  const hs = handlesOf(shown), rotation=rotationHandle(doc)
 
   // grid
   const nextStep = (v: number) => { const pw = 10 ** Math.floor(Math.log10(v)), m = Math.round(v / pw); return m < 2 ? 2 * pw : m < 5 ? 5 * pw : 10 * pw }
@@ -462,7 +540,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
       className={`rf-dimlbl ${it.status} ${sel ? 'sel' : ''} ${p.highlight === it.key || p.editingKey === it.key ? 'hl' : ''} ${it.target ? '' : 'ro'}`}
       style={{ left: it.x, top: it.y, transform: `translate(-50%,-50%) rotate(${it.rot}deg)` }}
       aria-label={`${it.text}, ${it.status}${it.target ? ', tap to edit' : ''}`}
-      onPointerDown={ev => labelDown(ev, it)} onPointerMove={labelMove} onPointerUp={ev => labelUp(ev, it)} onPointerCancel={() => { lbl.current = null }}>{it.text}</button>
+      onPointerDown={ev => labelDown(ev, it)} onPointerMove={labelMove} onPointerUp={ev => labelUp(ev, it)} onPointerCancel={() => { lbl.current = null }}><span aria-hidden="true">{({confirmed:'✓ ',estimated:'≈ ',derived:'= ',conflict:'! '})[it.status]}</span>{it.text}</button>
   }
   const lbl = useRef<{ x: number; y: number; moved: boolean; off: number; id: number } | null>(null)
   function labelDown(ev: RPE<HTMLButtonElement>, it: Placed) { ev.stopPropagation(); try { ev.currentTarget.setPointerCapture(ev.pointerId) } catch { /* ok */ } lbl.current = { x: ev.clientX, y: ev.clientY, moved: false, off: it.off, id: ev.pointerId } }
@@ -482,6 +560,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   const prevShape = (() => {
     if (!preview) return null
     const [a] = preview.pts, c = preview.cursor!
+    if(preview.tool==='arc'&&preview.pts.length===2){const r=arcThrough(preview.pts[0],preview.pts[1],c);if(r){const at=(angle:number)=>tx({x:r.c.x+r.r*Math.cos(rad(angle)),y:r.c.y+r.r*Math.sin(rad(angle))});const A=at(r.a0),B=at(r.a1);return <path className="rf-ghost" d={`M${A.x} ${A.y} A${r.r*z} ${r.r*z} 0 ${(r.a1-r.a0+360)%360>180?1:0} 1 ${B.x} ${B.y}`}/>}}
     if (preview.tool === 'rect' && a) { const A = tx(a), C = tx(c); return <rect x={Math.min(A.x, C.x)} y={Math.min(A.y, C.y)} width={Math.abs(C.x - A.x)} height={Math.abs(C.y - A.y)} className="rf-ghost" /> }
     if (preview.tool === 'line' && a) { const A = tx(a), C = tx(c); return <line x1={A.x} y1={A.y} x2={C.x} y2={C.y} className="rf-ghost" /> }
     if (preview.tool === 'circle' && a) { const A = tx(a); return <circle cx={A.x} cy={A.y} r={dist(a, c) * z} className="rf-ghost" /> }
@@ -491,6 +570,8 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   const liveLen = (() => {
     if (!preview || !preview.pts.length) return null
     const a = preview.pts[preview.pts.length - 1], c = preview.cursor!
+    if (preview.tool==='select'&&g.current?.k==='move') return (Math.round(dist(a,c)*10)/10)+' cm moved'
+    if (preview.tool==='rotate') return preview.pts[1].x+'°'
     if (preview.tool === 'rect') return `${Math.round(Math.abs(c.x - a.x) * 10) / 10} × ${Math.round(Math.abs(c.y - a.y) * 10) / 10} cm`
     if (preview.tool === 'line' || preview.tool === 'poly') return `${Math.round(dist(a, c) * 10) / 10} cm`
     if (preview.tool === 'circle') return `r ${Math.round(dist(a, c) * 10) / 10} cm`
@@ -500,22 +581,29 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   return <div className="rf-sheet" ref={host} data-tool={tool}>
     <svg ref={el} className="rf-svg" style={{ cursor }} onPointerDown={ev => { down(ev) }} onPointerMove={motion} onPointerUp={ev => { polyTap(ev); up(ev) }} onPointerCancel={cancel} onPointerLeave={ev => { if (ev.pointerType !== 'touch' && !pointers.size) setDraft(d => d && d.pts.length === 0 ? null : d) }} onContextMenu={ev => ev.preventDefault()} data-view={`${view.x.toFixed(1)},${view.y.toFixed(1)},${view.z.toFixed(4)}`}>
       <defs>
-        <pattern id="rf-g1" width={px} height={px} patternUnits="userSpaceOnUse" x={view.x % px} y={view.y % px}><circle cx={0} cy={0} r={1.1} fill="#5C7490" opacity=".55" /></pattern>
-        <pattern id="rf-g2" width={mpx} height={mpx} patternUnits="userSpaceOnUse" x={view.x % mpx} y={view.y % mpx}><path d={`M0 0H${mpx}M0 0V${mpx}`} stroke="#5C7490" strokeWidth=".6" opacity=".35" fill="none" /></pattern>
+        <pattern id="rf-g1" width={px} height={px} patternUnits="userSpaceOnUse" x={view.x % px} y={view.y % px}><circle cx={0} cy={0} r={1.1} fill="#5C7490" opacity=".32" /></pattern>
+        <pattern id="rf-g2" width={mpx} height={mpx} patternUnits="userSpaceOnUse" x={view.x % mpx} y={view.y % mpx}><path d={`M0 0H${mpx}M0 0V${mpx}`} stroke="#5C7490" strokeWidth=".6" opacity=".18" fill="none" /></pattern>
       </defs>
       {prefs.grid && <><rect width="100%" height="100%" fill="url(#rf-g1)" />{prefs.majorGrid && <rect width="100%" height="100%" fill="url(#rf-g2)" />}</>}
       {prefs.rulers && <Rulers view={view} size={size} />}
       <Shapes doc={shown} selection={p.selection} bad={bad} tx={tx} z={z} />
+      <ObjectLabels doc={shown} selected={selected} tx={tx} size={size} dims={placed} />
       {placed.map(it => <DimLines key={it.key} it={it} hl={p.highlight === it.key || p.editingKey === it.key} sel={selected.has(it.owner)} />)}
       {sn && sn.guides.map((gd, i) => { const a = tx(gd.a), b = tx(gd.b); return <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} className="rf-guide" /> })}
       {sn && sn.kind !== 'none' && sn.kind !== 'grid' && (() => { const s = tx(sn.point); return <g className="rf-snap"><circle cx={s.x} cy={s.y} r={7} /><text x={s.x + 11} y={s.y - 9}>{sn.kind}</text></g> })()}
       {prevShape}
       {freePts.length > 1 && <polyline className="rf-ghost" points={freePts.map(q => { const s = tx(q); return `${s.x},${s.y}` }).join(' ')} />}
       {pending && (() => { const s = tx(pending.point); return <circle cx={s.x} cy={s.y} r={9} className="rf-pend" /> })()}
+      {rotation&&(()=>{const a=tx(rotation.at),b=tx(rotation.pivot);return <g className="rf-rotate-handle"><line x1={a.x} y1={a.y} x2={b.x} y2={b.y}/><circle cx={a.x} cy={a.y} r={10}/><circle cx={b.x} cy={b.y} r={3}/></g>})()}
       {hs.map(h => { const s = tx(h.at); return <rect key={h.kind + h.idx} x={s.x - 6} y={s.y - 6} width={12} height={12} rx={3} className="rf-handle" data-handle={h.kind} /> })}
       {liveLen && preview?.cursor && (() => { const s = tx(preview.cursor); return <text x={s.x + 14} y={s.y + 22} className="rf-live">{liveLen}</text> })()}
     </svg>
-    <div className="rf-labels" aria-live="off">{placed.map(bodyLabel)}</div>
+    <div className="rf-labels" aria-live="off">{placed.map(bodyLabel)}{prefs.dimMode!=='hidden'&&shown.angles?.map(item=>{
+      if(prefs.dimMode!=='all'&&!selected.has(item.a.id)&&!selected.has(item.b.id))return null
+      const a=edge(shown,item.a),b=edgeAngle(shown,item.a,item.b)
+      if(!a||b===null)return null
+      const pt=tx(mid(...a));return <button key={item.id} className="rf-dimlbl derived" style={{left:pt.x,top:pt.y-21,transform:'translate(-50%,-50%)'}} onClick={()=>p.onAngle(item.id)}>{b.toFixed(1)}°</button>
+    })}</div>
     {pen && <div className="rf-pen"><span />Pencil active · fingers pan and zoom</div>}
     {!doc.entities.length && !draft && <div className="rf-empty"><b>Start your sketch</b>Draw with the Pencil, or pick Rectangle and drag.<small>{TOOL_HINT[tool]}</small></div>}
     <div className="rf-scalebar" aria-hidden="true"><i style={{ width: scalePx }} /><span>{scaleCm >= 100 ? `${scaleCm / 100} m` : `${scaleCm} cm`}</span></div>
@@ -535,7 +623,7 @@ function DimLines({ it, hl, sel }: { it: Placed; hl: boolean; sel: boolean }) {
   void rot
   const ext = (q: Point, base: Point) => <line x1={q.x + nx * 3} y1={q.y + ny * 3} x2={base.x + nx * 5} y2={base.y + ny * 5} />
   const tick = (q: Point) => <line x1={q.x - ux * 4 - nx * 4} y1={q.y - uy * 4 - ny * 4} x2={q.x + ux * 4 + nx * 4} y2={q.y + uy * 4 + ny * 4} />
-  return <g className={cls}>{ext(pa, A)}{ext(pb, B)}{segs.map((s, i) => <line key={i} x1={s[0].x} y1={s[0].y} x2={s[1].x} y2={s[1].y} />)}{tick(A)}{tick(B)}</g>
+  return <g className={cls}>{(sel || hl) && <>{ext(pa, A)}{ext(pb, B)}</>}{segs.map((s, i) => <line key={i} x1={s[0].x} y1={s[0].y} x2={s[1].x} y2={s[1].y} />)}{tick(A)}{tick(B)}</g>
 }
 function Rulers({ view, size }: { view: View; size: { w: number; h: number } }) {
   const step = niceStep(60 / view.z), out: ReactElement[] = []

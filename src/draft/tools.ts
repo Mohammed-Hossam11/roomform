@@ -1,9 +1,15 @@
-export type Tool = 'select' | 'line' | 'poly' | 'rect' | 'circle' | 'measure' | 'pan' | 'door' | 'window' | 'eraser' | 'text' | 'free' | 'trim' | 'extend' | 'split' | 'offset' | 'fillet' | 'chamfer' | 'join'
+export type Tool = 'select' | 'line' | 'poly' | 'rect' | 'circle' | 'measure' | 'pan' | 'door' | 'window' | 'eraser' | 'text' | 'free' | 'trim' | 'extend' | 'split' | 'offset' | 'fillet' | 'chamfer' | 'join' | 'arc' | 'angle' | 'dimension' | 'constraint' | 'rotate'
 export const TOOL_LABEL: Record<Tool, string> = {
+  arc: 'Arc', angle: 'Angle', dimension: 'Dimension', constraint: 'Constraint', rotate: 'Rotate',
   select: 'Select', line: 'Line', poly: 'Polyline', rect: 'Rectangle', circle: 'Circle', measure: 'Measure', pan: 'Pan',
   door: 'Door', window: 'Window', eraser: 'Eraser', text: 'Text', free: 'Freehand', trim: 'Trim', extend: 'Extend', split: 'Split', offset: 'Offset', fillet: 'Fillet', chamfer: 'Chamfer', join: 'Join',
 }
 export const TOOL_HINT: Record<Tool, string> = {
+  arc: 'Tap the start, a point on the arc, and the end.',
+  angle: 'Tap two edges to annotate the angle between them.',
+  dimension: 'Choose a dimension type, then tap the geometry.',
+  constraint: 'Choose a constraint, then tap the line to change.',
+  rotate: 'Select an object and drag its round rotation handle.',
   select: 'Tap an object to select it. Drag to move. Drag empty space to pan.',
   line: 'Drag, or tap two points, to draw a line.',
   poly: 'Tap points one by one. Tap the first point or press Close to finish a shape.',
@@ -25,5 +31,5 @@ export const TOOL_HINT: Record<Tool, string> = {
   join: 'Tap one line, then another that touches it, to join them.',
 }
 export const PRIMARY: Tool[] = ['select', 'line', 'poly', 'rect', 'circle', 'measure', 'pan']
-export const SECONDARY: Tool[] = ['door', 'window', 'text', 'free', 'split', 'offset', 'trim', 'extend', 'fillet', 'chamfer', 'join', 'eraser']
-export const PICK_TOOLS: Tool[] = ['split', 'offset', 'fillet', 'chamfer', 'join']
+export const SECONDARY: Tool[] = ['door', 'window', 'text', 'arc', 'dimension', 'angle', 'rotate', 'constraint', 'free', 'split', 'offset', 'trim', 'extend', 'fillet', 'chamfer', 'join', 'eraser']
+export const PICK_TOOLS: Tool[] = ['split', 'offset', 'fillet', 'chamfer', 'join', 'angle', 'constraint']

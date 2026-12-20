@@ -1,5 +1,6 @@
 import type { Furniture, Layout, Project, WallName } from './model'
 import { WALL_NAMES } from './model'
+import { atWall, frames } from './roomBoundary'
 import { bounds, corners, exterior, interior, isCircular, isSolid, overlaps, wallFrame, wallPoint, type Point } from './geometry'
 
 /** Shared measurement system: computes annotations from the actual room and
@@ -105,11 +106,22 @@ export function buildDims(project: Project, layout: Layout, o: MeasureOptions): 
   const selItem = o.selectedId ? layout.furniture.find(f => f.id === o.selectedId) : undefined
   // ---- architecture
   const ring = 40 * k
-  if (inc.room) {
+  const boundary=project.room.boundary
+  if(boundary){
+    for(const [i,f] of frames(boundary).entries()){
+      const add=(start:number,end:number,kind:'room'|'opening',offset:number)=>{
+        const a=atWall(f,start,-offset),b=atWall(f,end,-offset)
+        dims.push({kind,x1:a.x,y1:a.y,x2:b.x,y2:b.y,label:fmt(end-start),priority:kind==='room'?100:72})
+      }
+      if(inc.room)add(0,f.length,'room',ring+boundary.thickness)
+      if(inc.openings)for(const o of [...project.doors,...project.windows].filter(o=>o.edge===boundary.wallIds[i]))add(o.start,o.start+o.width,'opening',20*k+boundary.thickness)
+    }
+  }
+  if (inc.room && !boundary) {
     dims.push({ kind: 'room', x1: 0, y1: -ring, x2: W, y2: -ring, label: fmt(W), priority: 100 })
     dims.push({ kind: 'room', x1: -ring, y1: 0, x2: -ring, y2: D, label: fmt(D), priority: 100 })
   }
-  if (inc.openings && (o.mode === 'all' || o.detail === 'detailed')) {
+  if (!boundary && inc.openings && (o.mode === 'all' || o.detail === 'detailed')) {
     // chain dimension along every wall that has openings: corner → opening → … → corner
     for (const wall of WALL_NAMES) {
       const ops = [...project.doors.filter(d => d.wall === wall).map(d => ({ s: d.start, e: d.start + d.width })), ...project.windows.filter(w => w.wall === wall).map(w => ({ s: w.start, e: w.start + w.width }))].sort((a, b) => a.s - b.s)
@@ -127,7 +139,7 @@ export function buildDims(project: Project, layout: Layout, o: MeasureOptions): 
         dims.push({ kind: 'opening', x1: a.x, y1: a.y, x2: b.x, y2: b.y, label: `${fmt(L)} ${spec.type === 'glass' ? 'glass' : 'open'}`, priority: 70 })
       }
     }
-  } else if (inc.openings) {
+  } else if (!boundary && inc.openings) {
     for (const d of project.doors) { const a = wallPoint(d.wall, project, d.start, -20 * k), b = wallPoint(d.wall, project, d.start + d.width, -20 * k); dims.push({ kind: 'opening', x1: a.x, y1: a.y, x2: b.x, y2: b.y, label: fmt(d.width), priority: 72 }) }
     for (const w of project.windows) { const a = wallPoint(w.wall, project, w.start, -20 * k), b = wallPoint(w.wall, project, w.start + w.width, -20 * k); dims.push({ kind: 'opening', x1: a.x, y1: a.y, x2: b.x, y2: b.y, label: fmt(w.width), priority: 71 }) }
   }
@@ -155,6 +167,14 @@ export function buildDims(project: Project, layout: Layout, o: MeasureOptions): 
     if (!e.solid && !isSel) continue
     // wall clearances
     if (inc.walls && (o.mode !== 'all' || o.detail === 'detailed' || isSel)) {
+      if(boundary){
+        const gaps=frames(boundary).flatMap(f=>{
+          const candidate=e.polys.flat().map(p=>{const dx=p.x-f.ox,dy=p.y-f.oy;return {p,t:dx*f.ax+dy*f.ay,n:dx*f.nx+dy*f.ny}}).filter(p=>p.n>=0&&p.t>=0&&p.t<=f.length).sort((a,b)=>a.n-b.n)[0]
+          return candidate&&candidate.n>.5?[{candidate,f}]:[]
+        }).sort((a,b)=>a.candidate.n-b.candidate.n)
+        for(const {f,candidate:c} of gaps.slice(0,2)){const q=atWall(f,c.t);dims.push({kind:'wall',x1:q.x,y1:q.y,x2:c.p.x,y2:c.p.y,label:fmt(c.n),accent:isSel,priority:isSel?90:30})}
+        continue
+      }
       const g = wallGaps(e, project)
       const sides: WallName[] = o.detail === 'detailed' && !o.compact ? ['left', 'right', 'top', 'bottom'] : [g.left.d <= g.right.d ? 'left' : 'right', g.top.d <= g.bottom.d ? 'top' : 'bottom']
       for (const s of sides) { const m = g[s]; if (m.d > .5) dims.push({ kind: 'wall', x1: m.x1, y1: m.y1, x2: m.x2, y2: m.y2, label: fmt(m.d), accent: isSel, priority: isSel ? 90 : 30 }) }

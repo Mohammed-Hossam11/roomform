@@ -6,6 +6,7 @@ export type DimMode = 'minimal' | 'selected' | 'all' | 'hidden'
 export type InputMode = 'auto' | 'pencil' | 'touch' | 'mouse'
 export type Prefs = {
   unit: Unit; active: number; dimMode: DimMode; inputMode: InputMode
+  snapEnabled?: boolean
   grid: boolean; gridSize: number; majorGrid: boolean; rulers: boolean
   snap: { grid: boolean; endpoint: boolean; midpoint: boolean; intersection: boolean; center: boolean; perpendicular: boolean; angle: boolean; angleStep: number; align: boolean }
 }
@@ -15,14 +16,31 @@ export function loadPrefs(): Prefs {
   const d = defaultPrefs()
   try {
     const p = JSON.parse(localStorage.getItem(KEY_PREFS) || '{}')
-    return { ...d, ...p, unit: ['mm', 'cm', 'm'].includes(p.unit) ? p.unit : d.unit, active: Number.isInteger(p.active) && p.active >= 0 ? p.active : 0, snap: { ...d.snap, ...(p.snap ?? {}) } }
+    return { ...d, ...p, dimMode: ['minimal','selected','all','hidden'].includes(p.dimMode) ? p.dimMode : d.dimMode, gridSize: Number.isFinite(p.gridSize) && p.gridSize > 0 ? p.gridSize : d.gridSize, unit: ['mm', 'cm', 'm'].includes(p.unit) ? p.unit : d.unit, active: Number.isInteger(p.active) && p.active >= 0 ? p.active : 0, snap: { ...d.snap, ...(p.snap ?? {}) } }
   } catch { return d }
 }
 export const savePrefs = (p: Prefs) => { try { localStorage.setItem(KEY_PREFS, JSON.stringify(p)) } catch { /* optional */ } }
 
 export type Loaded = { docs: Doc[]; persist: boolean; notice: string }
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
-const validDoc = (d: unknown): d is Doc => { const x = d as Doc; return !!x && x.v === 2 && typeof x.id === 'string' && typeof x.name === 'string' && Array.isArray(x.entities) && Array.isArray(x.dims) && x.entities.every(e => e && typeof e.id === 'string' && typeof e.kind === 'string' && isNum((e as { x?: number }).x ?? 0)) }
+const point = (p: { x?: unknown; y?: unknown } | null | undefined) => isNum(p?.x) && isNum(p?.y)
+const validDoc = (d: unknown): d is Doc => {
+  const x = d as Doc
+  return !!x && x.v === 2 && typeof x.id === 'string' && typeof x.name === 'string' && Array.isArray(x.entities) && Array.isArray(x.dims) &&
+    x.entities.every(e => {
+      if (!e || typeof e.id !== 'string' || typeof e.name !== 'string') return false
+      switch(e.kind){
+        case 'rect': case 'wardrobe': return [e.x,e.y,e.w,e.d,e.rot].every(isNum)
+        case 'poly': return Array.isArray(e.pts)&&e.pts.every(point)&&Array.isArray(e.me)
+        case 'free': return Array.isArray(e.pts)&&e.pts.every(point)&&isNum(e.width)
+        case 'arc': return point(e.c)&&[e.r,e.a0,e.a1].every(isNum)
+        case 'circle': return point(e.c)&&isNum(e.r)
+        case 'text': return point(e.at)&&typeof e.text==='string'&&isNum(e.size)
+        case 'door': case 'window': return typeof e.host==='string'&&[e.width,e.height,e.offset,e.sill].every(isNum)
+        default:return false
+      }
+    }) && x.dims.every(d=>!!d&&typeof d.id==='string'&&!!d.a&&!!d.b)
+}
 /** Reads v2; migrates v1 once (kept untouched) when v2 does not exist. Unreadable data is backed up before anything is written. */
 export function loadDocs(): Loaded {
   let raw: string | null = null, v1: string | null = null

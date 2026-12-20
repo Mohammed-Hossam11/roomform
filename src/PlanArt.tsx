@@ -1,6 +1,9 @@
 import type { ReactNode } from 'react'
 import { floorPresets, isMirrorKind, type Appearance, type Furniture, type Outdoor, type Project, type WallName } from './model'
-import { doorGeometry, exterior, isLShape, lArm, lOutline, wallFrame, wallInset, wallPoint, wallThickness } from './geometry'
+import { Annotation } from './draft/Annotation'
+import { polygonWalls } from './roomSurfaces'
+import { atWall } from './roomBoundary'
+import { doorGeometry, openingPoint, openingThickness, exterior, isLShape, lArm, lOutline, wallFrame, wallInset, wallPoint, wallThickness } from './geometry'
 import { deskAccessories, lWardrobeLayout, mirrorOutline, type MirrorKind } from './parts'
 import { hvOf } from './sofa'
 import { isLux, luxCornerOutline, luxMirror, luxOf, luxRunLayout } from './wardrobe'
@@ -45,7 +48,10 @@ export function RoomShell({ project, appearance, showGrid, showMeasurements, k =
   const ext = exterior(project)
   const adj = (wall: WallName): [WallName, WallName] => wall === 'top' || wall === 'bottom' ? ['left', 'right'] : ['top', 'bottom']
   const walls: ReactNode[] = []
-  for (const wall of WALLS) {
+  const boundary = project.room.boundary
+  const outline = (pts: readonly import('./geometry').Point[]) => pts.map(p => p.x+' '+p.y).join('L')
+  const floorPath = boundary ? [boundary.vertices, ...(boundary.holes ?? [])].map(p => 'M'+outline(p)+'Z').join(' ') : ''
+  for (const wall of boundary ? [] : WALLS) {
     const spec = project.walls[wall], L = wallFrame(wall, project).length
     if (spec.type === 'open') {
       const p1 = wallPoint(wall, project, 0), p2 = wallPoint(wall, project, L)
@@ -91,13 +97,13 @@ export function RoomShell({ project, appearance, showGrid, showMeasurements, k =
     return <text key={`${wall}${along}${text}`} x={pt.x} y={pt.y} textAnchor="middle" dominantBaseline="middle" fontSize={fs} fontWeight={weight} fill={color} transform={vertical ? `rotate(-90 ${pt.x} ${pt.y})` : undefined}>{text}</text>
   }
   const doorArt = doors.map(d => {
-    const open = openDoors?.[d.id] ?? true, T = wallThickness(project, d.wall)
+    const open = openDoors?.[d.id] ?? true, T = openingThickness(project, d)
     if (d.kind === 'sliding') {
       const half = d.width / 2 + 3, off = T / 4, toStart = d.hinge === 'start'
       const aStart = toStart ? d.start : d.start + d.width - half
-      const pA = [wallPoint(d.wall, project, aStart, -off), wallPoint(d.wall, project, aStart + half, -off)]
+      const pA = [openingPoint(project, d, aStart, -off), openingPoint(project, d, aStart + half, -off)]
       const bStart = open === toStart ? d.start + 2 : d.start + d.width - half
-      const pB = [wallPoint(d.wall, project, bStart, off), wallPoint(d.wall, project, bStart + half, off)]
+      const pB = [openingPoint(project, d, bStart, off), openingPoint(project, d, bStart + half, off)]
       return <g key={d.id}>
         <line x1={pA[0].x} y1={pA[0].y} x2={pA[1].x} y2={pA[1].y} stroke="#5d8fa3" strokeWidth={3} />
         <line x1={pB[0].x} y1={pB[0].y} x2={pB[1].x} y2={pB[1].y} stroke="#5d8fa3" strokeWidth={3} />
@@ -114,10 +120,10 @@ export function RoomShell({ project, appearance, showGrid, showMeasurements, k =
     </g>
   })
   const windowArt = windows.map(win => {
-    const T = wallThickness(project, win.wall)
-    const A = wallPoint(win.wall, project, win.start), B = wallPoint(win.wall, project, win.start + win.width)
-    const A1 = wallPoint(win.wall, project, win.start, -1.6), B1 = wallPoint(win.wall, project, win.start + win.width, -1.6)
-    const A2 = wallPoint(win.wall, project, win.start, 1.6), B2 = wallPoint(win.wall, project, win.start + win.width, 1.6)
+    const T = openingThickness(project, win)
+    const A = openingPoint(project, win, win.start), B = openingPoint(project, win, win.start + win.width)
+    const A1 = openingPoint(project, win, win.start, -1.6), B1 = openingPoint(project, win, win.start + win.width, -1.6)
+    const A2 = openingPoint(project, win, win.start, 1.6), B2 = openingPoint(project, win, win.start + win.width, 1.6)
     return <g key={win.id}>
       <line x1={A.x} y1={A.y} x2={B.x} y2={B.y} stroke="#e4f1f6" strokeWidth={T} />
       <line x1={A1.x} y1={A1.y} x2={B1.x} y2={B1.y} stroke="#6da2b7" strokeWidth={1} />
@@ -137,14 +143,19 @@ export function RoomShell({ project, appearance, showGrid, showMeasurements, k =
   return <>
     <rect x={-bigW} y={-bigD} width={bigW * 2 + W} height={bigD * 2 + D} fill="transparent" className="plan-background" onPointerDown={onBackgroundDown} />
     {ext && <rect x={ext.left} y={ext.top} width={ext.right - ext.left} height={ext.bottom - ext.top} fill={`url(#${prefix}-ground)`} className="plan-background" onPointerDown={onBackgroundDown} />}
-    <rect x="0" y="0" width={W} height={D} fill={`url(#${prefix}-floor)`} className="plan-background" onPointerDown={onBackgroundDown} />
-    {showGrid && <rect width={W} height={D} fill={`url(#${prefix}-grid)`} pointerEvents="none" />}
+    {boundary ? <path d={floorPath} fillRule="evenodd" fill={'url(#'+prefix+'-floor)'} pointerEvents="none" /> : <rect x="0" y="0" width={W} height={D} fill={'url(#'+prefix+'-floor)'} className="plan-background" onPointerDown={onBackgroundDown} />}
+    {showGrid && boundary && <path d={floorPath} fillRule="evenodd" fill={'url(#'+prefix+'-grid)'} pointerEvents="none" />}
+    {showGrid && !boundary && <rect width={W} height={D} fill={`url(#${prefix}-grid)`} pointerEvents="none" />}
     <g pointerEvents="none">
+      {boundary && polygonWalls(project).flatMap(wall => wall.parts.filter(p => p.bottom < 1).map((p, i) =>
+        <path key={wall.id+':'+i} d={'M'+outline(p.outline)+'Z'} fill={appearance.walls.all} stroke="#647169" strokeWidth={.8} />))}
       {walls}
+      <g style={{ '--annotation-halo': '#edf2eb' } as React.CSSProperties}>{project.annotations?.map(t => <Annotation key={t.id} item={t} at={t.at} size={t.size} color="#314c49" />)}</g>
+      {boundary && showMeasurements && polygonWalls(project).map(({id,f}) => { const p=atWall(f,f.length/2,-boundary.thickness-12*k);return <text key={id} x={p.x} y={p.y} textAnchor="middle" fontSize={fs} fill="#4c5e55">{Math.round(f.length*10)/10} cm</text> })}
       {windowArt}
       {doorArt}
       {acArt}
-      {showMeasurements && <>
+      {showMeasurements && !boundary && <>
         {doors.map(d => label(d.wall, d.start + d.width / 2, 14 * k, d.kind === 'sliding' ? `${Math.round(d.width)} cm sliding door` : `${Math.round(d.width)} cm ${d.kind === 'glass' ? 'glass ' : ''}door`, d.kind === 'hinged' ? '#8f765e' : '#4e8da5'))}
         {windows.map(w => label(w.wall, w.start + w.width / 2, 14 * k, 'Window', '#4e8da5'))}
         <g stroke="#9aa59d" strokeWidth={k}>

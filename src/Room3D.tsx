@@ -4,7 +4,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { DoorOpen, RotateCcw } from 'lucide-react'
 import { activeLayout, floorPresets, isMirrorKind, WALL_NAMES, type Door, type Furniture, type Project, type WallName } from './model'
-import { topOf, doorGeometry, exterior, lArm, wallFrame, wallInset, wallThickness } from './geometry'
+import { pointInPolygon } from './draft/geom'
+import type { Boundary } from './roomBoundary'
+import { PlanPrism, PolygonWalls } from './Polygon3D'
+import { topOf, openingFrame, openingThickness, doorGeometry, exterior, lArm, wallFrame, wallInset, wallThickness } from './geometry'
 import { deskAccessories, lWardrobeLayout, mirrorOutline, type MirrorKind } from './parts'
 import { caneCanvas, fabricCanvas, floorCanvas, grainCanvas, GROUND_CM, groundCanvas, TILE_CM, upholsteryCanvas } from './textures'
 import { HAVEN, hvOf } from './sofa'
@@ -380,6 +383,47 @@ function LuxSection3D({item,sceneKey}:{item:Furniture;sceneKey:string}) {
     })()}
   </>
 }
+function DraftWardrobe3D({item}:{item:Furniture}) {
+  const cfg=item.draftWardrobe!,w=m(item.width), d=m(item.depth), h=m(item.height)
+  const u=Math.max(0,Math.min(h,m(cfg.upperH))), low=h-u, p=Math.min(m(cfg.panel),d/5,w/10,low/4)
+  const walnut='#795237', doors='#e6dccb', black='#242425'
+  const n=Math.max(1,Math.min(12,Math.round(cfg.lowerDoors)))
+  const compartments=cfg.compartments?.length===n?cfg.compartments:Array.from({length:n},()=>({width:item.width/n,shelves:cfg.shelves,drawers:cfg.drawers,hanging:false}))
+  const sum=compartments.reduce((s,c)=>s+c.width,0)||item.width
+  const section=(height:number,base:number,count:number,upper:boolean)=>{
+    if(height<=.01)return null
+    const widths=upper&&count!==n?Array.from({length:count},()=>w/count):compartments.map(c=>w*c.width/sum)
+    let left=-w/2
+    return widths.map((width,i)=>{
+      const x=left+width/2;left+=width
+      const c=compartments[i], y=base+height/2, inner=Math.max(.005,width-p*2)
+      return <group key={i} name={(upper?'Upper ':'Compartment ')+(i+1)}>
+        {i>0&&<Box size={[p,height,d-p]} position={[left-width,y,0]} color={walnut}/>}
+        {!upper&&Array.from({length:Math.max(0,Math.min(20,c?.shelves??0))},(_,k)=><Box key={'s'+k} size={[inner,p,d-p*2]} position={[x,base+height*(k+1)/(c.shelves+1),0]} color={walnut}/>)}
+        {!upper&&Array.from({length:Math.max(0,Math.min(10,c?.drawers??0))},(_,k)=>{const dh=Math.min(.18,height/(c.drawers+2));return <Box key={'d'+k} size={[inner,dh-.005,d-p*3]} position={[x,base+p+dh*(k+.5),0]} color={doors}/>})}
+        {!upper&&c?.hanging&&<Cyl r={.012} h={inner} position={[x,base+height*.88,0]} color={black} rotation={[0,0,Math.PI/2]}/>}
+        <Box size={[Math.max(.005,width-.008),Math.max(.005,height-.012),p]} position={[x,y,(d-p)/2]} color={doors}/>
+        <Box size={[.012,Math.min(.24,height*.6),.025]} position={[left-Math.min(width/3,.065),upper?base+Math.min(.23,height/2):base+height-Math.min(.23,height/2),d/2+.012]} color={black}/>
+      </group>
+    })
+  }
+  return <>
+    {[-1,1].map(sign=><Box key={sign} size={[p,h,d]} position={[sign*(w-p)/2,h/2,0]} color={walnut}/>)}
+    <Box size={[w,h,p]} position={[0,h/2,-(d-p)/2]} color={walnut}/>
+    {[p/2,h-p/2,...(u>0?[low]:[])].map(y=><Box key={y} size={[w,p,d]} position={[0,y,0]} color={walnut}/>)}
+    {section(low,0,n,false)}{section(u,low,Math.max(1,Math.min(12,Math.round(cfg.upperDoors))),true)}
+  </>
+}
+
+function CaptureModel({ onCapture }: { onCapture:(scene:THREE.Scene)=>void }) {
+  const scene=useThree(state=>state.scene)
+  const callback=useRef(onCapture);callback.current=onCapture
+  useEffect(()=>{
+    const frame=requestAnimationFrame(()=>callback.current(scene))
+    return ()=>cancelAnimationFrame(frame)
+  },[scene])
+  return null
+}
 function SceneFurniture({item,roomWidth,roomDepth,sceneKey='',supportHeight=0,hasMonitor=false,ceilingM=2.8,real=false,onGrab,onPick}:{onGrab?:(e:ThreeEvent<PointerEvent>)=>void;onPick?:(e:ThreeEvent<MouseEvent>)=>void;item:Furniture;roomWidth:number;roomDepth:number;sceneKey?:string;supportHeight?:number;hasMonitor?:boolean;ceilingM?:number;real?:boolean}) {
   const w=m(item.width),d=m(item.depth),h=m(item.height)
   const x=m(item.x-roomWidth/2),z=m(item.y-roomDepth/2)
@@ -387,6 +431,9 @@ function SceneFurniture({item,roomWidth,roomDepth,sceneKey='',supportHeight=0,ha
   let body:ReactNode
   if(hasModel(item.model)) body=<Model3D item={item}/>
   else if(isMirrorKind(item.kind)) body=<Mirror3D item={item} sceneKey={sceneKey}/>
+  else if(item.model==='draft-round-column') body=<Cyl r={Math.min(w,d)/2} h={h} position={[0,h/2,0]} color={item.color}/>
+  else if(item.model==='draft-countertop') body=<PlanPrism pts={[{x:-item.width/2,y:-item.depth/2},{x:item.width/2,y:-item.depth/2},{x:item.width/2,y:item.depth/2},{x:-item.width/2,y:item.depth/2}]} holes={item.draftCutouts} cx={0} cy={0} bottom={Math.max(0,item.height-4)} height={Math.min(item.height,4)} color={item.color}/>
+  else if(item.draftWardrobe) body=<DraftWardrobe3D item={item}/>
   else if(isFanKind(item.kind)) body=<Fan3D item={item} ceiling={ceilingM} real={real}/>
   else if(isLightKind(item.kind)) body=<Light3D item={item} real={real}/>
   else if(item.kind==='part') body=<CabinetPart3D item={item}/>
@@ -504,7 +551,7 @@ function SceneFurniture({item,roomWidth,roomDepth,sceneKey='',supportHeight=0,ha
   }
   const small=item.kind!=='part'&&!isArtKind(item.kind)&&!isMirrorKind(item.kind)&&item.kind!=='rug'&&Math.min(w,d,h)<MIN_HIT
   const y=isFanKind(item.kind)||isLightKind(item.kind)?ceilingM:item.kind==='part'?m(item.lift??0)+m(supportHeight):m(supportHeight)
-  return <group position={[x,y,z]} rotation={[0,-item.rotation*Math.PI/180,0]} onPointerDown={onGrab} onClick={onPick}>{body}
+  return <group name={item.name} position={[x,y,z]} rotation={[0,-item.rotation*Math.PI/180,0]} onPointerDown={onGrab} onClick={onPick}>{body}
     {onPick&&small&&<mesh position={[0,(isCeilingKind(item.kind)?-1:1)*Math.max(h,MIN_HIT)/2,0]}><boxGeometry args={[Math.max(w,MIN_HIT),Math.max(h,MIN_HIT),Math.max(d,MIN_HIT)]}/><meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false}/></mesh>}
   </group>
 }
@@ -533,11 +580,17 @@ function blockersOf(furniture:Furniture[],W:number,D:number):Blocker[]{
   return furniture.filter(f=>f.mount!=='wall'&&!isCeilingKind(f.kind)&&!isArtKind(f.kind)&&f.kind!=='rug'&&(f.kind==='part'?(f.lift??0):0)<EYE&&(f.kind==='part'?(f.lift??0)/100:0)+f.height/100>1.3)
     .map(f=>{const r=f.rotation*Math.PI/180;return {x:(f.x-W/2)/100,z:(f.y-D/2)/100,hw:f.width/200,hd:f.depth/200,cos:Math.cos(r),sin:Math.sin(r)}})
 }
-function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[]}:{view:CameraView;w:number;d:number;h:number;resetKey:number;front?:WallName;roomId?:string;blockers?:Blocker[]}) {
+function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[],boundary}:{view:CameraView;w:number;d:number;h:number;resetKey:number;front?:WallName;roomId?:string;blockers?:Blocker[];boundary?:Boundary}) {
   const {camera,controls,size,gl}=useThree()
   const last=useRef<{view:CameraView;resetKey:number;fit:number;roomId:string}|null>(null)
   const inset=.25 // closest the eye may get to a wall (m)
   const blockRef=useRef(blockers); blockRef.current=blockers
+  const lastEye=useRef<THREE.Vector3|null>(null)
+  const validEye=(x:number,z:number)=>{
+    if(!boundary)return true
+    const p={x:(x+w/2)*100,y:(z+d/2)*100}
+    return pointInPolygon(p,boundary.vertices)&&!(boundary.holes??[]).some(hole=>pointInPolygon(p,hole))
+  }
   const clampEye=(p:THREE.Vector3)=>{
     p.x=Math.max(-w/2+inset,Math.min(w/2-inset,p.x)); p.z=Math.max(-d/2+inset,Math.min(d/2-inset,p.z)); p.y=EYE
     // Never stand inside a wardrobe or shelving tower: slide out along the shortest side.
@@ -549,6 +602,18 @@ function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[]}:{v
       p.x=b.x+nx*b.cos-nz*b.sin; p.z=b.z+nx*b.sin+nz*b.cos
     }
     p.x=Math.max(-w/2+inset,Math.min(w/2-inset,p.x)); p.z=Math.max(-d/2+inset,Math.min(d/2-inset,p.z))
+    if(!validEye(p.x,p.z)){
+      if(lastEye.current&&validEye(lastEye.current.x,lastEye.current.z))p.copy(lastEye.current)
+      else {
+        const b=boundary!
+        const triangles=THREE.ShapeUtils.triangulateShape(b.vertices.map(q=>new THREE.Vector2(q.x,q.y)),[])
+        for(const t of triangles){
+          const x=t.reduce((s,i)=>s+b.vertices[i].x/300,0)-w/2,z=t.reduce((s,i)=>s+b.vertices[i].y/300,0)-d/2
+          if(validEye(x,z)){p.set(x,EYE,z);break}
+        }
+      }
+    }
+    if(validEye(p.x,p.z))lastEye.current=p.clone()
   }
   useEffect(()=>{
     const orbit=controls as unknown as Orbit|null
@@ -740,12 +805,12 @@ const glassMat=<meshPhysicalMaterial color="#d6ecf2" transparent opacity={.22} r
  *  outward doors) face of the wall, so it fills the opening when closed and
  *  never cuts into the jamb when open. Animation runs per frame on a ref. */
 function DoorAssembly({project,door,open,onToggle}:{project:Project;door:Door;open:boolean;onToggle:()=>void}) {
-  const f=wallFrame(door.wall,project), W=project.room.width, D=project.room.depth
+  const f=openingFrame(project,door), W=project.room.width, D=project.room.depth
   const g=doorGeometry(project,door)
-  const T=wallThickness(project,door.wall)
+  const T=openingThickness(project,door)
   const toward=Math.sign(g.freeAlong-g.hingeAlong)||1
   const FR=2.5, SLAB_T=4 // frame and slab thickness, cm
-  const toWorld=(along:number,inward:number)=>({x:m(f.ox+f.ax*along+f.nx*inward-W/2),z:m(f.oy+f.ay*along+f.ny*inward-D/2)})
+  const toWorld=(along:number,inward:number)=>{const n=inward-(door.edge?T/2:0);return {x:m(f.ox+f.ax*along+f.nx*n-W/2),z:m(f.oy+f.ay*along+f.ny*n-D/2)}}
   const pivotAlong=g.hingeAlong+toward*FR, pivotInward=g.sign*Math.max(0,T/2-SLAB_T/2-.5)
   const pivot=toWorld(pivotAlong,pivotInward)
   const angleOf=(vx:number,vy:number)=>Math.atan2(-vy,vx)
@@ -763,14 +828,14 @@ function DoorAssembly({project,door,open,onToggle}:{project:Project;door:Door;op
     progress.current=next; leaf.current.rotation.y=closedA+delta*ease(next)
   })
   useEffect(()=>()=>{document.body.style.cursor=''},[])
-  const rotY=f.ax?0:Math.PI/2
+  const rotY=door.edge?-Math.atan2(f.ay,f.ax):f.ax?0:Math.PI/2
   const frameC=glass?'#2b2d30':'#f4f1ea'
   const part=(along:number,inward:number,y:number,len:number,depth:number,h:number,key:string,c=frameC)=>{const p=toWorld(along,inward);return <Box key={key} size={[m(len),m(h),m(depth)]} position={[p.x,m(y),p.z]} rotation={[0,rotY,0]} color={c} roughness={.55}/>}
   const s0=door.start, s1=door.start+door.width, CAS=6, solidWall=project.walls[door.wall].type==='solid'
   const click=(e:ThreeEvent<MouseEvent>)=>{e.stopPropagation(); if(e.delta>6)return; onToggle()}
   const handleX=slabLen-m(7)
   const hoverProps={onClick:click,onPointerOver:(e:ThreeEvent<PointerEvent>)=>{e.stopPropagation();setHover(true);document.body.style.cursor='pointer'},onPointerOut:()=>{setHover(false);document.body.style.cursor=''}}
-  return <group>
+  return <group name={door.name || 'Door'}>
     {part(s0+FR/2,0,DH/2,FR,T+1,DH,'j0')}
     {part(s1-FR/2,0,DH/2,FR,T+1,DH,'j1')}
     {part((s0+s1)/2,0,DH-FR/2,door.width,T+1,FR,'hd')}
@@ -804,10 +869,10 @@ function DoorAssembly({project,door,open,onToggle}:{project:Project;door:Door;op
 /** Two-panel sliding glass door: the outer panel is fixed, the inner panel
  *  slides along its own track over the fixed one. */
 function SlidingDoor({project,door,open,onToggle}:{project:Project;door:Door;open:boolean;onToggle:()=>void}) {
-  const f=wallFrame(door.wall,project), W=project.room.width, D=project.room.depth
-  const T=Math.max(4,wallThickness(project,door.wall))
-  const toWorld=(along:number,inward:number)=>({x:m(f.ox+f.ax*along+f.nx*inward-W/2),z:m(f.oy+f.ay*along+f.ny*inward-D/2)})
-  const rotY=f.ax?0:Math.PI/2, color=door.color??'#2b2d30'
+  const f=openingFrame(project,door), W=project.room.width, D=project.room.depth
+  const T=Math.max(4,openingThickness(project,door))
+  const toWorld=(along:number,inward:number)=>{const n=inward-(door.edge?T/2:0);return {x:m(f.ox+f.ax*along+f.nx*n-W/2),z:m(f.oy+f.ay*along+f.ny*n-D/2)}}
+  const rotY=door.edge?-Math.atan2(f.ay,f.ax):f.ax?0:Math.PI/2, color=door.color??'#2b2d30'
   const FR=4, panelW=door.width/2+3, H=door.height
   const slide=useRef<THREE.Group>(null), progress=useRef(open?1:0)
   const [hover,setHover]=useState(false)
@@ -847,12 +912,21 @@ function OutdoorGround({project}:{project:Project}) {
   // Sits 3 cm below the interior floor so it never intersects the room's flooring.
   return <mesh rotation={[-Math.PI/2,0,0]} position={[cx,-.03,cz]} receiveShadow><planeGeometry args={[m(ext.right-ext.left),m(ext.bottom-ext.top)]}/><meshStandardMaterial map={tex} roughness={1}/></mesh>
 }
-export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDoors={},onToggleDoor,onToggleAll,edit:editProp,wallView='solid',placement}:{project:Project;furniture:Furniture[];mode:CameraView;resetKey?:number;onReset?:()=>void;openDoors?:Record<string,boolean>;onToggleDoor?:(id:string)=>void;onToggleAll?:()=>void;edit?:Edit3D;wallView?:WallView;placement?:PlacementProps}) {
+export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDoors={},onToggleDoor,onToggleAll,edit:editProp,wallView='solid',placement,modelExport}:{project:Project;furniture:Furniture[];mode:CameraView;resetKey?:number;onReset?:()=>void;openDoors?:Record<string,boolean>;onToggleDoor?:(id:string)=>void;onToggleAll?:()=>void;edit?:Edit3D;wallView?:WallView;placement?:PlacementProps;modelExport?:{structure:boolean;ceiling:boolean;openings:boolean;capture:(scene:THREE.Scene)=>void}}) {
   // While a library item is being placed the existing editing handlers step aside (no accidental moves or deselects).
   const edit=useMemo(()=>editProp&&placement?{...editProp,enabled:false}:editProp,[editProp,placement])
   const W=project.room.width, D=project.room.depth
   const w=m(W),d=m(D)
+  const showCeiling=modelExport?modelExport.ceiling:mode==='inside'
+  const depthOffset=(opening:{wall:WallName;edge?:string})=>boundary?-openingThickness(project,opening)/2:0
   const {doors,windows,ac}=project
+  const boundary=project.room.boundary
+  const polygonCut=!!boundary&&wallView==='cutaway'&&mode!=='inside'
+  const openingVisible=(opening:{wall:WallName;edge?:string})=>{
+    if(!boundary)return !cut.has(opening.wall)
+    const f=openingFrame(project,opening)
+    return !polygonCut||f.nx*.64+f.ny*.77>=-.12
+  }
   const appearance=activeLayout(project).appearance, floor=appearance.floor
   const floorTex=useMemo(()=>{
     const t=new THREE.CanvasTexture(floorCanvas(floor.material,floor.baseColor))
@@ -874,7 +948,7 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
   const cut=new Set<WallName>(wallView==='cutaway'&&mode!=='inside'?(mode==='exterior'?[front]:['right','bottom'] as WallName[]):[])
   const opacityFor=()=>wallView==='transparent'?.2:1
   const h=m(project.room.ceiling)
-  const at=(wall:WallName,along:number,inward:number)=>{const f=wallFrame(wall,project);return {x:m(f.ox+f.ax*along+f.nx*inward)-w/2,z:m(f.oy+f.ay*along+f.ny*inward)-d/2,rotY:f.ax?0:Math.PI/2}}
+  const at=(opening:{wall:WallName;edge?:string},along:number,inward:number)=>{const f=openingFrame(project,opening);return {x:m(f.ox+f.ax*along+f.nx*inward)-w/2,z:m(f.oy+f.ay*along+f.ny*inward)-d/2,rotY:opening.edge?-Math.atan2(f.ay,f.ax):f.ax?0:Math.PI/2}}
   const outdoorOn=!!exterior(project)
   const ceilingSpec=appearance.ceiling??defaultCeiling()
   const ceilTex=useMemo(()=>{const t=ceilingTexture(ceilingSpec);if(!t)return null;const c=t.clone();c.needsUpdate=true;c.repeat.set(W/(ceilingSpec.material==='wood'?60:ceilingSpec.material==='panels'?60:40),D/(ceilingSpec.material==='wood'?60:ceilingSpec.material==='panels'?60:40));return c},[ceilingSpec.color,ceilingSpec.material,W,D])
@@ -890,43 +964,49 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
   // Mirrors re-capture their reflection when the room's contents or finishes change.
   const blockers=useMemo(()=>blockersOf(furniture,W,D),[furniture,W,D])
   const sceneKey=useMemo(()=>[furniture.map(f=>`${f.id}:${Math.round(f.x)}:${Math.round(f.y)}:${Math.round(f.rotation)}:${f.color}:${Math.round(f.width)}:${Math.round(f.height)}:${f.supportId??''}`).join(','),floor.material,floor.baseColor,JSON.stringify(appearance.walls),mode,JSON.stringify(project.walls),W,D].join('|'),[furniture,floor.material,floor.baseColor,appearance.walls,mode,project.walls,W,D])
-  return <div className="three-stage" onPointerDownCapture={e=>{downAt.current=[e.clientX,e.clientY]}}>
-    <Canvas onPointerMissed={e=>{if(!edit?.enabled)return;if(Math.hypot(e.clientX-downAt.current[0],e.clientY-downAt.current[1])>6)return;edit.onSelect(null);edit.onPickWall(null)}} shadows="soft" dpr={COARSE?[1,1.25]:[1,2]} gl={{preserveDrawingBuffer:true,antialias:!COARSE}} camera={{position:[5.6,4.1,5.8],fov:42,near:.05,far:300}}
+  return <div className="three-stage" style={modelExport?{height:32,width:32}:undefined} onPointerDownCapture={e=>{downAt.current=[e.clientX,e.clientY]}}>
+    <Canvas onPointerMissed={e=>{if(!edit?.enabled)return;if(Math.hypot(e.clientX-downAt.current[0],e.clientY-downAt.current[1])>6)return;edit.onSelect(null);edit.onPickWall(null)}} shadows={modelExport?false:'soft'} frameloop={modelExport?'demand':'always'} dpr={modelExport?1:COARSE?[1,1.25]:[1,2]} gl={{preserveDrawingBuffer:true,antialias:!COARSE}} camera={{position:[5.6,4.1,5.8],fov:42,near:.05,far:300}}
       onCreated={({gl})=>{gl.toneMapping=THREE.NeutralToneMapping;gl.toneMappingExposure=1}}>
       <color attach="background" args={[outdoorOn?'#dde7ea':'#e9eae6']}/>
       {outdoorOn&&<fog attach="fog" args={['#dde7ea',Math.max(w,d)*3,Math.max(w,d)*7]}/>}
       <ambientLight intensity={outdoorOn?.55:.5}/><hemisphereLight args={[outdoorOn?'#eef6ff':'#fffdf8',outdoorOn?'#8f9a7a':'#a8a191',outdoorOn?1:.85]}/>
-      {mode==='inside'&&<mesh rotation={[Math.PI/2,0,0]} position={[0,h,0]}><planeGeometry args={[w+.1,d+.1]}/><meshStandardMaterial color={ceilingSpec.color} map={ceilTex??undefined} roughness={ceilingSpec.material==='satin'?.4:.95}/></mesh>}
-      {appearance.ceiling?.crown&&<Crown project={project} spec={ceilingSpec} skip={cut}/>}
+      <group name="Room structure" visible={modelExport?.structure ?? true}>
+      {showCeiling&&boundary&&<group name="Ceiling"><PlanPrism pts={boundary.vertices} cx={W/2} cy={D/2} bottom={project.room.ceiling} height={0} color={ceilingSpec.color} map={ceilTex??undefined}/></group>}
+      {showCeiling&&!boundary&&<mesh name="Ceiling" rotation={[Math.PI/2,0,0]} position={[0,h,0]}><planeGeometry args={[w+.1,d+.1]}/><meshStandardMaterial color={ceilingSpec.color} map={ceilTex??undefined} roughness={ceilingSpec.material==='satin'?.4:.95}/></mesh>}
+      {!boundary&&appearance.ceiling?.crown&&<Crown project={project} spec={ceilingSpec} skip={cut}/>}
       <directionalLight position={[-w*.6,Math.max(w,d)*1.2+3,d*.8]} intensity={outdoorOn?2.6:2.3} color="#fff6ea" castShadow shadow-mapSize={COARSE?[1024,1024]:[2048,2048]} shadow-bias={-.0004} shadow-normalBias={.02} shadow-camera-near={.5} shadow-camera-far={Math.max(w,d)*4+12} shadow-camera-left={-Math.max(4,w*.75)} shadow-camera-right={Math.max(4,w*.75)} shadow-camera-top={Math.max(4,d*.75)} shadow-camera-bottom={-Math.max(4,d*.75)}/>
       <directionalLight position={[w*.8,2.4,d*1.2]} intensity={.4} color="#eef3ff"/>
       <pointLight position={[0,h-.25,0]} intensity={.5} distance={Math.max(w,d)*1.6} decay={1.6} color="#fff1dc"/>
-      <OutdoorGround project={project}/>
-      <Box size={[w+.09,.09,d+.09]} position={[0,-.047,0]} color="#d9d6cf" />
-      <mesh rotation={[-Math.PI/2,0,0]} position={[0,.001,0]} receiveShadow><planeGeometry args={[w,d]}/><meshStandardMaterial map={floorTex} roughness={floorPresets[floor.material].kind==='marble'||floorPresets[floor.material].kind==='tile'?.45:.75}/></mesh>
-      {WALL_NAMES.map(wall=><Wall key={wall} wall={wall} project={project} color={appearance.walls[wall]} opacity={opacityFor()} cut={cut.has(wall)} holes={holes(wall)} finish={appearance.finish?.[wall]} picked={edit?.pickedWall===wall} onPick={edit?.enabled?()=>{edit.onSelect(null);edit.onPickWall(wall)}:undefined}/>)}
-      {windows.filter(win=>win.arch&&!cut.has(win.wall)).map(win=>{const c=at(win.wall,win.start+win.width/2,0);return <group key={win.id} position={[c.x,0,c.z]} rotation={[0,c.rotY,0]}><ArchWindow3D win={win} wallColor={appearance.walls[win.wall]} T={m(wallThickness(project,win.wall))}/></group>})}
-      {windows.filter(win=>!win.arch&&!cut.has(win.wall)).map(win=>{const c=at(win.wall,win.start+win.width/2,0), ww=m(win.width), wh=m(win.height), sill=m(win.sill), T=m(wallThickness(project,win.wall))
-        return <group key={win.id} position={[c.x,sill+wh/2,c.z]} rotation={[0,c.rotY,0]}>
+      {!modelExport&&<OutdoorGround project={project}/>}
+      {boundary&&<group name="Floor"><PlanPrism pts={boundary.vertices} holes={boundary.holes} cx={W/2} cy={D/2} bottom={-5} height={5} color="#ffffff" map={floorTex}/></group>}
+      {!boundary&&<group name="Floor"><Box size={[w+.09,.09,d+.09]} position={[0,-.047,0]} color="#d9d6cf" />
+      <mesh rotation={[-Math.PI/2,0,0]} position={[0,.001,0]} receiveShadow><planeGeometry args={[w,d]}/><meshStandardMaterial map={floorTex} roughness={floorPresets[floor.material].kind==='marble'||floorPresets[floor.material].kind==='tile'?.45:.75}/></mesh></group>}
+      {boundary&&<PolygonWalls project={project} color={appearance.walls.all} opacity={opacityFor()} cut={polygonCut}/>}
+      {!boundary&&WALL_NAMES.map(wall=><Wall key={wall} wall={wall} project={project} color={appearance.walls[wall]} opacity={opacityFor()} cut={cut.has(wall)} holes={holes(wall)} finish={appearance.finish?.[wall]} picked={edit?.pickedWall===wall} onPick={edit?.enabled?()=>{edit.onSelect(null);edit.onPickWall(wall)}:undefined}/>)}
+      {windows.filter(win=>(!modelExport||modelExport.openings)&&win.arch&&openingVisible(win)).map(win=>{const c=at(win,win.start+win.width/2,depthOffset(win));return <group key={win.id} name={win.name || 'Window'} position={[c.x,0,c.z]} rotation={[0,c.rotY,0]}><ArchWindow3D win={win} wallColor={appearance.walls[win.wall]} T={m(openingThickness(project,win))}/></group>})}
+      {windows.filter(win=>(!modelExport||modelExport.openings)&&!win.arch&&openingVisible(win)).map(win=>{const c=at(win,win.start+win.width/2,depthOffset(win)), ww=m(win.width), wh=m(win.height), sill=m(win.sill), T=m(openingThickness(project,win))
+        return <group key={win.id} name={win.name || 'Window'} position={[c.x,sill+wh/2,c.z]} rotation={[0,c.rotY,0]}>
           <mesh><boxGeometry args={[ww,wh,.012]}/><meshPhysicalMaterial color="#cfe7ee" transparent opacity={.25} roughness={.05} clearcoat={1} depthWrite={false}/></mesh>
           {[-1,1].map(s=><Box key={s} size={[.04,wh,Math.max(.05,T*.8)]} position={[s*(ww/2-.02),0,0]} color="#f6f7f3"/>)}
           <Box size={[ww,.04,Math.max(.05,T*.8)]} position={[0,wh/2-.02,0]} color="#f6f7f3"/>
           <Box size={[ww,.04,Math.max(.08,T*1.3)]} position={[0,-wh/2+.02,0]} color="#f6f7f3"/>
           <Box size={[.03,wh,.05]} position={[0,0,0]} color="#f6f7f3"/>
         </group>})}
-      {doors.filter(dr=>!cut.has(dr.wall)).map(dr=>dr.kind==='sliding'
+      {doors.filter(dr=>(!modelExport||modelExport.openings)&&openingVisible(dr)).map(dr=>dr.kind==='sliding'
         ?<SlidingDoor key={dr.id} project={project} door={dr} open={!!openDoors[dr.id]} onToggle={()=>onToggleDoor?.(dr.id)}/>
         :<DoorAssembly key={dr.id} project={project} door={dr} open={!!openDoors[dr.id]} onToggle={()=>onToggleDoor?.(dr.id)}/>)}
-      {ac&&!cut.has(ac.wall)&&(()=>{const c=at(ac.wall,ac.start+ac.width/2,wallInset(project,ac.wall)+11);return <group position={[c.x,m(ac.mount+ac.height/2),c.z]} rotation={[0,c.rotY,0]}>
+      {ac&&!cut.has(ac.wall)&&(()=>{const c=at(ac,ac.start+ac.width/2,wallInset(project,ac.wall)+11);return <group position={[c.x,m(ac.mount+ac.height/2),c.z]} rotation={[0,c.rotY,0]}>
         <Box size={[m(ac.width),m(ac.height),.2]} position={[0,0,0]} color="#f2efe8" roughness={.5}/>
         <Box size={[m(ac.width)*.9,.012,.02]} position={[0,-m(ac.height)/2+.03,(ac.wall==='top'||ac.wall==='left'?1:-1)*.1]} color="#c9c5bc"/>
       </group>})()}
+      </group>
+      {modelExport&&<CaptureModel onCapture={modelExport.capture}/>}
       {edit&&<EditorBridge edit={edit} project={project} furniture={furniture} apiRef={api}/>}
       {edit&&<Selection3D edit={edit} project={project} furniture={furniture} ceilingM={h} apiRef={api}/>}
-      {furniture.map(item=><SceneFurniture key={item.id} item={item} roomWidth={W} roomDepth={D} sceneKey={sceneKey} supportHeight={topOf(furniture.find(f=>f.id===item.supportId)??{height:0} as Furniture)} hasMonitor={furniture.some(f=>f.kind==='monitor'&&f.supportId===item.id)} ceilingM={h} real={realLights.has(item.id)} onGrab={edit?.enabled?e=>{if(e.pointerType==='mouse'&&e.button!==0)return;if(selIds.has(item.id)&&edit.mode==='move'){e.stopPropagation();api.current?.begin(e,item)}}:undefined} onPick={edit?.enabled?e=>{if(e.delta>6)return;e.stopPropagation();edit.onPickItem(item.id)}:undefined}/>)}
+      {furniture.map(item=><SceneFurniture key={item.id} item={item} roomWidth={W} roomDepth={D} sceneKey={sceneKey} supportHeight={topOf(activeLayout(project).furniture.find(f=>f.id===item.supportId)??{height:0} as Furniture)} hasMonitor={furniture.some(f=>f.kind==='monitor'&&f.supportId===item.id)} ceilingM={h} real={realLights.has(item.id)} onGrab={edit?.enabled?e=>{if(e.pointerType==='mouse'&&e.button!==0)return;if(selIds.has(item.id)&&edit.mode==='move'){e.stopPropagation();api.current?.begin(e,item)}}:undefined} onPick={edit?.enabled?e=>{if(e.delta>6)return;e.stopPropagation();edit.onPickItem(item.id)}:undefined}/>)}
       {placement&&<Placement3D placement={placement} project={project} furniture={furniture} ceilingM={h} render={it=><SceneFurniture item={it} roomWidth={W} roomDepth={D} ceilingM={h}/>}/>}
-      <CameraRig view={mode} w={w} d={d} h={h} resetKey={resetKey} front={front} roomId={project.id} blockers={blockers}/>
-      <OrbitControls makeDefault enableDamping dampingFactor={.09} rotateSpeed={mode==='inside'?.45:.75} zoomSpeed={.9} panSpeed={.85} screenSpacePanning enablePan={mode!=='inside'} enableZoom={mode!=='inside'}/>
+      {!modelExport&&<CameraRig view={mode} w={w} d={d} h={h} resetKey={resetKey} front={front} roomId={project.id} blockers={blockers} boundary={boundary}/>}
+      {!modelExport&&<OrbitControls makeDefault enableDamping dampingFactor={.09} rotateSpeed={mode==='inside'?.45:.75} zoomSpeed={.9} panSpeed={.85} screenSpacePanning enablePan={mode!=='inside'} enableZoom={mode!=='inside'}/>}
     </Canvas>
     {mode==='inside'&&<div className="view-hint">{COARSE?'Drag to look around · Pinch to walk':'Drag to look around · Scroll to walk'}</div>}
     <div className="view-controls">

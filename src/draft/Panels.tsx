@@ -19,7 +19,7 @@ export function Settings({ prefs, set, doc, setType, onClose }: { prefs: Prefs; 
   const sn = prefs.snap, ps = (k: keyof Prefs['snap'], v: boolean | number) => set({ ...prefs, snap: { ...sn, [k]: v } })
   return <Sheet title="Settings" onClose={onClose}>
     <h4>Units</h4><Seg label="Units" value={prefs.unit} options={[['mm', 'mm'], ['cm', 'cm'], ['m', 'm']]} onChange={unit => set({ ...prefs, unit })} />
-    <h4>Dimensions shown</h4><Seg<DimMode> label="Dimension display" value={prefs.dimMode} options={[['minimal', 'Minimal'], ['selected', 'Selected'], ['all', 'All'], ['hidden', 'Hidden']]} onChange={dimMode => set({ ...prefs, dimMode })} />
+    <h4>Dimensions shown</h4><Seg<DimMode> label="Dimension display" value={prefs.dimMode} options={[['hidden', 'Clean'], ['minimal', 'Essential'], ['selected', 'Selected'], ['all', 'All']]} onChange={dimMode => set({ ...prefs, dimMode })} />
     <h4>Input</h4><Seg<InputMode> label="Input mode" value={prefs.inputMode} options={[['auto', 'Automatic'], ['pencil', 'Pencil only'], ['touch', 'Touch'], ['mouse', 'Mouse']]} onChange={inputMode => set({ ...prefs, inputMode })} />
     <p className="rf-note">Automatic: once the Pencil touches the screen, fingers only pan and zoom. Switch to Touch to draw with a finger.</p>
     <h4>Grid</h4>

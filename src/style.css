@@ -565,3 +565,6 @@ button.catalog-group small{margin-left:auto}
 .crumb:not(.crumb-design){min-width:96px}
 .crumb-design{min-width:64px}
 @container (max-width:520px){.crumb small{display:none}}
+
+.model-export-modal select{min-height:42px;width:100%;border:1px solid #b9c7c1;border-radius:8px;background:#fff;color:#172c28;padding:6px 10px;font:inherit}
+.model-export-modal a[rel="ar"]>img{width:14px;height:14px}

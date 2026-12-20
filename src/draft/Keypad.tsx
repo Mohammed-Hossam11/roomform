@@ -10,6 +10,8 @@ export type KeypadProps = {
   onApply: (mm: number, unit: Unit, next: boolean) => void; onCancel: () => void
   canNext?: boolean; onUnlockApply?: { label: string; run: (mm: number, unit: Unit) => void } | null
   initial?: string
+  allowZero?: boolean
+  onKeepReading?: (mm: number, unit: Unit) => void
 }
 const KEYS = ['7', '8', '9', '4', '5', '6', '1', '2', '3', '.', '0', '⌫']
 export default function Keypad(p: KeypadProps) {
@@ -25,13 +27,15 @@ export default function Keypad(p: KeypadProps) {
     const left = a.x > p.bounds.w - W - 90 ? 84 : p.bounds.w - W - 12
     return { left: Math.max(6, left), top: Math.max(6, Math.min(70, p.bounds.h - Math.min(H, p.bounds.h - 12) - 6)) }
   }
+  const reused = useRef(!!p.initial)
   const type = (c: string) => {
     p.onClearError()
-    setValue(v => c === '⌫' ? v.slice(0, -1) : c === ',' ? (v.includes('.') ? v : v + '.') : c === '.' ? (v.includes('.') ? v : (v || '0') + '.') : v.length < 12 ? v + c : v)
+    const replace = reused.current; reused.current = false
+    setValue(prev => { const v = replace && c !== '⌫' ? '' : prev; return c === '⌫' ? v.slice(0, -1) : c === ',' ? (v.includes('.') ? v : v + '.') : c === '.' ? (v.includes('.') ? v : (v || '0') + '.') : v.length < 12 ? v + c : v })
   }
   const apply = (next: boolean, unlock?: boolean) => {
     const mm = parseMm(value, p.unit)
-    if (mm === null || mm < 1) return void setBad()
+    if (mm === null || mm < (p.allowZero ? 0 : 1)) return void setBad()
     if (unlock && p.onUnlockApply) p.onUnlockApply.run(mm, p.unit); else p.onApply(mm, p.unit, next)
   }
   const [localError, setLocalError] = useState('')
@@ -49,7 +53,7 @@ export default function Keypad(p: KeypadProps) {
       if (/^[0-9]$/.test(e.key)) { e.preventDefault(); type(e.key) }
       else if (e.key === '.' || e.key === ',') { e.preventDefault(); type('.') }
       else if (e.key === 'Backspace') { e.preventDefault(); type('⌫') }
-      else if (e.key === 'Enter') { e.preventDefault(); apply(e.shiftKey && !!p.canNext) }
+      else if (e.key === 'Enter' && !t.closest('button,select')) { e.preventDefault(); apply(e.shiftKey && !!p.canNext) }
       else if (e.key === 'Escape') { e.preventDefault(); p.onCancel() }
     }
     window.addEventListener('keydown', key)
@@ -82,6 +86,7 @@ export default function Keypad(p: KeypadProps) {
       {p.canNext && <button type="button" className="rf-soft" disabled={preview === null} onClick={() => apply(true)}>Apply &amp; next <ChevronsRight /></button>}
       <button type="button" className="rf-apply" disabled={preview === null} onClick={() => apply(false)}>Apply</button>
     </div>
+    {p.onKeepReading && p.error && preview !== null && preview > 0 && <button type="button" className="rf-kp-unlock" onClick={() => p.onKeepReading?.(preview,p.unit)}>Keep reading for review</button>}
     {p.onUnlockApply && <button type="button" className="rf-kp-unlock" disabled={preview === null} onClick={() => apply(false, true)}>{p.onUnlockApply.label}</button>}
   </div>
 }

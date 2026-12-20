@@ -14,8 +14,8 @@ const LABELS: Record<keyof MeasureInclude, string> = {
 }
 
 /** Export image: clean plan, dimensioned plan (with live preview) or 3D screenshot. */
-export function ExportDialog({ project, prefs, onPrefs, onDownload2D, onDownload3D, onClose }:
-  { project: Project; prefs: ExportPrefs; onPrefs: (p: ExportPrefs) => void; onDownload2D: (p: ExportPrefs) => Promise<boolean>; onDownload3D: () => void; onClose: () => void }) {
+export function ExportDialog({ project, prefs, onPrefs, onDownload2D, onDownload3D, onModel, onClose }:
+  { project: Project; prefs: ExportPrefs; onPrefs: (p: ExportPrefs) => void; onDownload2D: (p: ExportPrefs) => Promise<boolean>; onDownload3D: () => void; onModel: () => void; onClose: () => void }) {
   const [preview, setPreview] = useState<string | null>(null)
   const [busy, setBusy] = useState(false), [rendering, setRendering] = useState(false)
   const seq = useRef(0)
@@ -41,7 +41,7 @@ export function ExportDialog({ project, prefs, onPrefs, onDownload2D, onDownload
     { k: 'dimensioned', title: 'With dimensions', text: 'Measured plan for a carpenter or designer', icon: Ruler },
     { k: '3d', title: '3D screenshot', text: 'The current 3D view', icon: Box },
   ]
-  return <Modal title="Export Image" subtitle={`${project.name} · ${activeLayout(project).name}`} onClose={onClose} className="export-modal">
+  return <Modal title="Export" subtitle={`${project.name} · ${activeLayout(project).name}`} onClose={onClose} className="export-modal">
     <div className="modal-body export-body">
       <div className="export-kinds" role="radiogroup" aria-label="Export type">
         {kinds.map(({ k, title, text, icon: Icon }) => <button key={k} type="button" role="radio" aria-checked={prefs.kind === k} className={prefs.kind === k ? 'active' : ''} onClick={() => set({ kind: k })}>
@@ -59,7 +59,7 @@ export function ExportDialog({ project, prefs, onPrefs, onDownload2D, onDownload
         {preview ? <img src={preview} alt="Preview of the exported floor plan" /> : <span className="export-preview-empty">Rendering preview…</span>}
         {rendering && preview && <span className="export-preview-badge"><LoaderCircle size={12} className="spin" /> Updating</span>}
       </div> : <p className="modal-text">Saves the 3D view exactly as shown. If you are on the 2D plan, Roomform switches to 3D first.</p>}
-      <div className="modal-actions"><button type="button" className="ghost-button" onClick={onClose}>Cancel</button>
+      <div className="modal-actions"><button type="button" className="ghost-button" onClick={onModel}><Box size={16}/> 3D model</button><button type="button" className="ghost-button" onClick={onClose}>Cancel</button>
         <button type="button" className="primary-button" onClick={download} disabled={busy}>{busy ? <LoaderCircle size={16} className="spin" /> : <Download size={16} />} Download PNG</button></div>
     </div>
   </Modal>

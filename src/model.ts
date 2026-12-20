@@ -1,3 +1,5 @@
+import { bboxOf } from './draft/model'
+import { readBoundary, type Boundary } from './roomBoundary'
 import { canSupport, clampInside, findSupport, fitOpenings, interior, topOf } from './geometry.ts'
 import { PRESETS } from './library.ts'
 import { buildHaven, clampGroup, HAVEN, type Fabric, type HavenInfo } from './sofa.ts'
@@ -35,6 +37,9 @@ export const gamingPresets: Record<string,{color:string;accent:string}> = {
 }
 export function defaultAppearance():Appearance { return {walls:{all:'#ece8df',top:'#ece8df',right:'#ece8df',bottom:'#ece8df',left:'#ece8df'},floor:{material:'light-oak',baseColor:floorPresets['light-oak'].color,direction:'horizontal'}} }
 export type Furniture = {
+  edge?: string
+  draftCutouts?: import('./draft/model').Point[][]
+  draftWardrobe?: Pick<import('./draft/model').Wardrobe, 'upperH' | 'upperDoors' | 'lowerDoors' | 'panel' | 'shelves' | 'drawers' | 'compartments'>
   id: string; kind: FurnitureKind; name: string; width: number; depth: number; height: number
   x: number; y: number; rotation: number; color: string; material: Material; rugShape?: 'rectangle'|'circle'; accent?: string
   /** Cloud Haven modular sofa sections */
@@ -105,8 +110,8 @@ export type Layout = { id: string; name: string; furniture: Furniture[]; appeara
  *  first corner: the left corner for top/bottom walls, the top corner for
  *  left/right walls. */
 export type DoorKind = 'hinged' | 'glass' | 'sliding'
-export type Door = { id: string; kind: DoorKind; wall: WallName; start: number; width: number; height: number; hinge: 'start'|'end'; swing: 'in'|'out'; color?: string }
-export type WindowSpec = { id: string; wall: WallName; start: number; width: number; sill: number; height: number
+export type Door = { id: string; edge?: string; name?: string; kind: DoorKind; wall: WallName; start: number; width: number; height: number; hinge: 'start'|'end'; swing: 'in'|'out'; color?: string }
+export type WindowSpec = { id: string; edge?: string; name?: string; wall: WallName; start: number; width: number; sill: number; height: number
   /** Rounded top (cm of rise) and a decorative metal grille — used for the arched glazed double door. */
   arch?: number; grille?: boolean; frameColor?: string; glassDoor?: boolean }
 export type AC = { wall: WallName; start: number; width: number; height: number; mount: number }
@@ -120,8 +125,10 @@ export type RoomType = 'standard' | 'living' | 'bedroom' | 'garden' | 'custom'
  *  support the whole project was a single room.) Room-level: geometry, walls,
  *  openings, outdoor area. Design-level: everything inside `layouts`. */
 export type Project = {
+  annotations?: import('./draft/model').Text[]
+  invalidOpenings?: { doors: Door[]; windows: WindowSpec[]; ac: AC | null }
   version: 3; id: string; name: string; roomType: RoomType; updatedAt: number
-  room: { width: number; depth: number; ceiling: number }
+  room: { width: number; depth: number; ceiling: number; boundary?: Boundary }
   walls: Record<WallName, WallSpec>
   doors: Door[]; windows: WindowSpec[]; ac: AC | null
   outdoor: Outdoor
@@ -304,14 +311,16 @@ export function normalizeProject(input:unknown,strict=false):Project {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const p=input as any
   if (!p || (p.version!==1 && p.version!==2 && p.version!==3) || !p.room || !Array.isArray(p.layouts) || !p.layouts.length) throw new Error('Invalid room data')
-  const width=num(p.room.width,NaN,ROOM_LIMITS.min,ROOM_LIMITS.max), depth=num(p.room.depth,NaN,ROOM_LIMITS.min,ROOM_LIMITS.max)
+  const boundary=p.room.boundary === undefined ? undefined : readBoundary(p.room.boundary)
+  const extents=boundary ? bboxOf(boundary.vertices) : undefined
+  const width=num(extents?.w ?? p.room.width,NaN,boundary?0:ROOM_LIMITS.min,ROOM_LIMITS.max), depth=num(extents?.d ?? p.room.depth,NaN,boundary?0:ROOM_LIMITS.min,ROOM_LIMITS.max)
   if (!Number.isFinite(width)||!Number.isFinite(depth)) throw new Error('Invalid room dimensions')
   const ceiling=num(p.room.ceiling,280,ROOM_LIMITS.ceilingMin,ROOM_LIMITS.ceilingMax)
   const defs=defaultOpenings()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const readDoor=(d:any,fallback:Door):Door=>({id:str(d?.id,uid()),kind:d?.kind==='glass'||d?.kind==='sliding'?d.kind:'hinged',wall:wallName(d?.wall,fallback.wall),start:num(d?.start,fallback.start,0),width:num(d?.width,fallback.width,40,1000),height:num(d?.height,DOOR_HEIGHT,150,ROOM_LIMITS.ceilingMax),hinge:d?.hinge==='start'?'start':'end',swing:d?.swing==='out'?'out':'in',color:validColor(d?.color,'#ece6dc')})
+  const readDoor=(d:any,fallback:Door):Door=>({id:str(d?.id,uid()),kind:d?.kind==='glass'||d?.kind==='sliding'?d.kind:'hinged',wall:wallName(d?.wall,fallback.wall),start:num(d?.start,fallback.start,0),edge:typeof d?.edge==='string'?d.edge:undefined,name:typeof d?.name==='string'?d.name:undefined,width:num(d?.width,fallback.width,boundary?10:40,1000),height:num(d?.height,DOOR_HEIGHT,boundary?10:150,ROOM_LIMITS.ceilingMax),hinge:d?.hinge==='start'?'start':'end',swing:d?.swing==='out'?'out':'in',color:validColor(d?.color,'#ece6dc')})
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const readWindow=(w:any,fallback:WindowSpec):WindowSpec=>({id:str(w?.id,uid()),wall:wallName(w?.wall,fallback.wall),start:num(w?.start,fallback.start,0),width:num(w?.width,fallback.width,10,3000),sill:num(w?.sill,fallback.sill,0),height:num(w?.height,fallback.height,10),...(w?.arch>0?{arch:num(w.arch,0,0,200)}:{}),...(w?.grille?{grille:true}:{}),...(w?.glassDoor?{glassDoor:true}:{}),...(w?.frameColor?{frameColor:validColor(w.frameColor,'#f6f7f3')}:{})})
+  const readWindow=(w:any,fallback:WindowSpec):WindowSpec=>({id:str(w?.id,uid()),wall:wallName(w?.wall,fallback.wall),start:num(w?.start,fallback.start,0),edge:typeof w?.edge==='string'?w.edge:undefined,name:typeof w?.name==='string'?w.name:undefined,width:num(w?.width,fallback.width,10,3000),sill:num(w?.sill,fallback.sill,0),height:num(w?.height,fallback.height,10),...(w?.arch>0?{arch:num(w.arch,0,0,200)}:{}),...(w?.grille?{grille:true}:{}),...(w?.glassDoor?{glassDoor:true}:{}),...(w?.frameColor?{frameColor:validColor(w.frameColor,'#f6f7f3')}:{})})
   let doors:Door[], windows:WindowSpec[]
   if (Array.isArray(p.doors)) doors=p.doors.map((d:unknown)=>readDoor(d,defs.doors[0]))
   else if (p.door) doors=[readDoor(p.door,defs.doors[0])]
@@ -328,16 +337,18 @@ export function normalizeProject(input:unknown,strict=false):Project {
   const od=p.outdoor, dout=defaultOutdoor()
   const outdoor:Outdoor=od?{ground:groundPresets[od.ground as GroundKind]?od.ground:'none',color:validColor(od.color,dout.color),visible:od.visible!==false,extend:Object.fromEntries(WALL_NAMES.map(w=>[w,num(od.extend?.[w],dout.extend[w],0,5000)])) as Record<WallName,number>}:dout
   const roomType:RoomType=roomTypes[p.roomType as RoomType]?p.roomType:'bedroom'
-  const project:Project={version:3,id:str(p.id,uid()),name:str(p.name,'My bedroom'),roomType,updatedAt:num(p.updatedAt,Date.now()),room:{width,depth,ceiling},walls,doors,windows,ac,outdoor,layouts:[],activeLayoutId:p.activeLayoutId,...(typeof p.templateId==='string'?{templateId:p.templateId}:{}),...(typeof p.notes==='string'?{notes:p.notes}:{})}
+  const project:Project={version:3,id:str(p.id,uid()),name:str(p.name,'My bedroom'),roomType,updatedAt:num(p.updatedAt,Date.now()),room:{width,depth,ceiling,...(boundary?{boundary}:{})},annotations:Array.isArray(p.annotations)?p.annotations.filter((t: import('./draft/model').Text)=>t?.kind==='text'&&typeof t.text==='string'&&Number.isFinite(t.at?.x)&&Number.isFinite(t.at?.y)):undefined,walls,doors,windows,ac,outdoor,layouts:[],activeLayoutId:p.activeLayoutId,...(typeof p.templateId==='string'?{templateId:p.templateId}:{}),...(typeof p.notes==='string'?{notes:p.notes}:{})}
+  if (p.invalidOpenings) project.invalidOpenings = p.invalidOpenings
   const openingError=fitOpenings(project)
   if(openingError){
     if(strict) throw new Error(openingError)
     // Keep the room loadable without discarding saved openings silently: fall back only when the
     // saved openings cannot be made valid, and keep a copy of them on the room for reference.
     const kept={doors:project.doors,windows:project.windows,ac:project.ac}
-    Object.assign(project,defaultOpenings()); if(fitOpenings(project)){project.doors=[];project.windows=[];project.ac=null}
+    if (boundary) { project.doors=[]; project.windows=[]; project.ac=null }
+    else Object.assign(project,defaultOpenings()); if(fitOpenings(project)){project.doors=[];project.windows=[];project.ac=null}
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ;(project as any).invalidOpenings=kept
+    project.invalidOpenings=kept
   }
   const r=interior(project)
   for(const layout of p.layouts) {
@@ -383,9 +394,9 @@ export function normalizeProject(input:unknown,strict=false):Project {
       }
       const fitted=clampInside(item,project)
       if(!fitted) {
-        if(strict)throw new Error(`${item.name} is too large to fit inside the ${width} × ${depth} cm room`)
+        if(strict)throw new Error(boundary?`${item.name} does not fit inside the usable room outline.`:`${item.name} is too large to fit inside the ${width} × ${depth} cm room`)
         // Keep oversized saved items untouched so nothing is silently lost; they show a warning.
-        furniture.push({...item,x:Math.min(Math.max(item.x,r.left),r.right),y:Math.min(Math.max(item.y,r.top),r.bottom)})
+        furniture.push(boundary?item:{...item,x:Math.min(Math.max(item.x,r.left),r.right),y:Math.min(Math.max(item.y,r.top),r.bottom)})
         continue
       }
       furniture.push(fitted)
@@ -415,7 +426,10 @@ export function normalizeStudio(input:unknown):Studio {
 
 export const STUDIO_KEY='roomform-studio'
 export const LEGACY_KEY='roomform-project'
-function backup(key:string,raw:string){ try{ localStorage.setItem(`${key}-backup-${Date.now()}`,raw) }catch{/* storage full or unavailable */} }
+function backup(key:string,raw:string):boolean {
+  try { localStorage.setItem(`${key}-backup-${Date.now()}`,raw); return true } catch { return false }
+}
+let studioAwaitingBackup: string | null = null
 /** Loads the studio. If only the previous single-room format exists, it is
  *  copied to a timestamped backup first, then migrated into a room of a new
  *  studio. The old key itself is left untouched, so it can always be recovered. */
@@ -423,8 +437,15 @@ export function loadStudio(): { studio: Studio; message?: string; isNew?: boolea
   let raw: string | null = null
   try { raw = localStorage.getItem(STUDIO_KEY) } catch { return { studio: initialStudio(), isNew: true, message: 'Browser storage is unavailable — use JSON export to keep your work.' } }
   if (raw) {
-    try { return { studio: normalizeStudio(JSON.parse(raw)) } }
-    catch { backup(STUDIO_KEY, raw) /* fall through to the legacy data, never silently reset */ }
+    try {
+      const data = JSON.parse(raw)
+      const studio = normalizeStudio(data)
+      if (data.rooms.length !== studio.rooms.length || studio.rooms.some(r => r.invalidOpenings)) {
+        if (!backup(STUDIO_KEY, raw)) studioAwaitingBackup = raw
+        return { studio, message: studioAwaitingBackup ? 'Some saved data is unreadable. Saving is paused until a backup succeeds.' : 'Some saved data is unreadable. The original studio was backed up.' }
+      }
+      return { studio }
+    } catch { if (!backup(STUDIO_KEY, raw)) studioAwaitingBackup = raw }
   }
   let legacy: string | null = null
   try { legacy = localStorage.getItem(LEGACY_KEY) } catch { /* ignore */ }
@@ -439,6 +460,10 @@ export function loadStudio(): { studio: Studio; message?: string; isNew?: boolea
   return { studio: initialStudio(), isNew: true, message: raw || legacy ? 'Saved data could not be read. A backup copy was kept in this browser; create a new room to begin.' : undefined }
 }
 export function saveStudio(studio: Studio): boolean {
+  if (studioAwaitingBackup) {
+    if (!backup(STUDIO_KEY, studioAwaitingBackup)) return false
+    studioAwaitingBackup = null
+  }
   try { localStorage.setItem(STUDIO_KEY, JSON.stringify(studio)); return true } catch { return false }
 }
 /** Gives every room/design/item in an imported room fresh ids so it can never collide with existing data. */

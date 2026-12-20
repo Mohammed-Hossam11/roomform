@@ -1,5 +1,6 @@
 import { isArtKind, isCeilingKind, isFanKind } from './fixtures.ts'
 import type { Door, Furniture, FurnitureKind, Project, WallName } from './model'
+import { containsFootprint, frames, outerBoundary, polygonsOverlap, type WallFrame } from './roomBoundary'
 import { clone } from './compat'
 
 export type Point = { x: number; y: number }
@@ -15,7 +16,7 @@ const OUTDOOR: FurnitureKind[] = ['outdoor-sofa', 'garden-chair', 'outdoor-table
 export const isOutdoorItem = (f: Pick<Furniture,'kind'>) => OUTDOOR.includes(f.kind)
 export function wallThickness(project: RoomLike, wall: WallName) { const s = project.walls?.[wall]; return s ? (s.type === 'open' ? 0 : s.thickness) : WALL_THICKNESS }
 export function wallInset(project: RoomLike, wall: WallName) { return wallThickness(project, wall) / 2 }
-export function interior(project: RoomLike) { return { left: wallInset(project,'left'), top: wallInset(project,'top'), right: project.room.width-wallInset(project,'right'), bottom: project.room.depth-wallInset(project,'bottom') } }
+export function interior(project: RoomLike) { if(project.room.boundary)return {left:0,top:0,right:project.room.width,bottom:project.room.depth};return { left: wallInset(project,'left'), top: wallInset(project,'top'), right: project.room.width-wallInset(project,'right'), bottom: project.room.depth-wallInset(project,'bottom') } }
 /** The outdoor ground rectangle around the room (room outline + extents), or null. */
 export function exterior(project: RoomLike) {
   const o = project.outdoor
@@ -36,11 +37,22 @@ export function wallFrame(wall: WallName, project: RoomLike) {
     case 'right': return { ox:W, oy:0, ax:0, ay:1, nx:-1, ny:0, length:D }
   }
 }
+export function openingFrame(project: RoomLike, opening: { wall: WallName; edge?: string }): WallFrame {
+  const b = project.room.boundary
+  const i = b?.wallIds.indexOf(opening.edge ?? '') ?? -1
+  return b && i >= 0 ? frames(b)[i] : wallFrame(opening.wall, project)
+}
+export function openingThickness(project: RoomLike, opening: { wall: WallName; edge?: string }) {
+  return project.room.boundary?.thickness ?? wallThickness(project, opening.wall)
+}
+export function openingPoint(project: RoomLike, opening: { wall: WallName; edge?: string }, along: number, inward = 0): Point {
+  const f=openingFrame(project,opening); return { x: f.ox+f.ax*along+f.nx*inward, y: f.oy+f.ay*along+f.ny*inward }
+}
 export function wallPoint(wall: WallName, project: RoomLike, along: number, inward = 0): Point {
   const f=wallFrame(wall,project); return { x: f.ox+f.ax*along+f.nx*inward, y: f.oy+f.ay*along+f.ny*inward }
 }
-function toWall(wall: WallName, project: RoomLike, p: Point) {
-  const f=wallFrame(wall,project); const dx=p.x-f.ox, dy=p.y-f.oy
+function toWall(wall: WallName, project: RoomLike, p: Point, edge?: string) {
+  const f=openingFrame(project,{wall,edge}); const dx=p.x-f.ox, dy=p.y-f.oy
   return { along: dx*f.ax+dy*f.ay, inward: dx*f.nx+dy*f.ny }
 }
 
@@ -84,7 +96,7 @@ export function corners(f: Furniture): Point[] {
   return [[-f.width/2,-f.depth/2],[f.width/2,-f.depth/2],[f.width/2,f.depth/2],[-f.width/2,f.depth/2]].map(([dx,dy]) => ({ x: f.x + dx*c - dy*s, y: f.y + dx*s + dy*c }))
 }
 /** Items with a circular footprint (round rugs, the Halo side table). */
-export const isCircular = (f: Furniture) => (f.kind === 'rug' && f.rugShape === 'circle') || f.kind === 'halo-table'
+export const isCircular = (f: Furniture) => f.model==='draft-round-column' || (f.kind === 'rug' && f.rugShape === 'circle') || f.kind === 'halo-table'
 /** Axis-aligned footprint of the item after rotation (circles ignore rotation). */
 export function bounds(f: Furniture) {
   if(isCircular(f)) return {minX:f.x-f.width/2,maxX:f.x+f.width/2,minY:f.y-f.depth/2,maxY:f.y+f.depth/2}
@@ -92,6 +104,16 @@ export function bounds(f: Furniture) {
   return { minX: Math.min(...pts.map(p=>p.x)), maxX: Math.max(...pts.map(p=>p.x)), minY: Math.min(...pts.map(p=>p.y)), maxY: Math.max(...pts.map(p=>p.y)) }
 }
 export function inside(f: Furniture, project: RoomLike) {
+  const boundary = project.room.boundary
+  if (boundary && !(isOutdoorItem(f) && exterior(project))) {
+    return footprintParts(f).every(part => {
+      const footprint = isCircular(part) ? Array.from({ length: 64 }, (_, i) => ({
+        x: part.x + part.width / 2 * Math.cos(i * Math.PI / 32),
+        y: part.y + part.depth / 2 * Math.sin(i * Math.PI / 32),
+      })) : corners(part)
+      return containsFootprint(boundary.vertices, footprint) && !(boundary.holes ?? []).some(hole => polygonsOverlap(footprint, hole))
+    })
+  }
   const b = bounds(f)
   const r=areaFor(f,project)
   return Number.isFinite(b.minX) && b.minX >= r.left - 0.001 && b.minY >= r.top - 0.001 && b.maxX <= r.right + 0.001 && b.maxY <= r.bottom + 0.001
@@ -180,6 +202,17 @@ export const wallFacing: Record<WallName, number> = { top: 0, right: 90, bottom:
  *  keeping it within the wall's length and below the ceiling. Returns null
  *  when the room has no solid wall or the item is wider than the wall. */
 export function mountOnWall(f: Furniture, project: RoomLike, wall = f.wall ?? 'top', along = f.along ?? 0): Furniture | null {
+  if(project.room.boundary){
+    const b=project.room.boundary, index=b.wallIds.indexOf(f.edge??'')
+    if(index<0)return mountNearest(f,project,f)
+    const fr=frames(b)[index]
+    if(fr.length<f.width||f.height>project.room.ceiling)return null
+    const pos=Math.max(f.width/2,Math.min(fr.length-f.width/2,along||fr.length/2))
+    const rotation=Math.atan2(-fr.nx,fr.ny)*180/Math.PI
+    const q=openingPoint(project,{wall,edge:f.edge},pos,f.depth/2)
+    const placed={...f,...q,along:pos,rotation,elevation:Math.max(0,Math.min(project.room.ceiling-f.height,f.elevation??0))}
+    return inside(placed,project)?placed:null
+  }
   const solid = solidWalls(project)
   if (!solid.length) return null
   if (!solid.includes(wall)) wall = solid[0]
@@ -193,6 +226,15 @@ export function mountOnWall(f: Furniture, project: RoomLike, wall = f.wall ?? 't
 }
 /** Wall-mounted item dragged to `pt`: snaps to the nearest solid wall. */
 export function mountNearest(f: Furniture, project: RoomLike, pt: Point): Furniture | null {
+  if(project.room.boundary){
+    const b=project.room.boundary
+    const candidates=frames(b).flatMap((_,i)=>{
+      const edge=b.wallIds[i], t=toWall('top',project,pt,edge)
+      const item=mountOnWall({...f,edge},project,'top',t.along)
+      return item?[{item,dist:Math.hypot(pt.x-item.x,pt.y-item.y)}]:[]
+    })
+    return candidates.sort((a,b)=>a.dist-b.dist)[0]?.item??null
+  }
   let best: { wall: WallName; along: number; dist: number } | null = null
   for (const w of solidWalls(project)) {
     const t = toWall(w, project, pt), L = wallFrame(w, project).length
@@ -222,9 +264,9 @@ export function doorGeometry(project: Project, door: Door) {
   const freeAlong = door.hinge === 'end' ? door.start : door.start + door.width
   const sign = door.swing === 'in' ? 1 : -1
   return {
-    hinge: wallPoint(door.wall, project, hingeAlong),
-    free: wallPoint(door.wall, project, freeAlong),
-    leafTip: wallPoint(door.wall, project, hingeAlong, sign * door.width),
+    hinge: openingPoint(project, door, hingeAlong),
+    free: openingPoint(project, door, freeAlong),
+    leafTip: openingPoint(project, door, hingeAlong, sign * door.width),
     hingeAlong, freeAlong, sign,
   }
 }
@@ -242,7 +284,7 @@ export function doorBlocked(f: Furniture, project: Project) {
     const radius = door.width + 8
     const towardOpening = g.freeAlong > g.hingeAlong ? 1 : -1
     return samples.some(p => {
-      const w = toWall(door.wall, project, p)
+      const w = toWall(door.wall, project, p, door.edge)
       if (door.kind !== 'sliding' && door.swing === 'in') {
         return w.inward >= 0 && (w.along - g.hingeAlong) * towardOpening >= -2 && Math.hypot(w.along - g.hingeAlong, w.inward) < radius
       }
@@ -254,11 +296,11 @@ export function doorBlocked(f: Furniture, project: Project) {
 export function warnings(f: Furniture, all: Furniture[], project: Project): string[] {
   const result: string[] = []
   if (!inside(f, project)) result.push('Part of this item is outside the room')
-  if (f.mount === 'wall' && f.wall) {
+  if (f.mount === 'wall' && (f.wall||f.edge)) {
     const top = (f.elevation ?? 0) + f.height, a0 = (f.along ?? 0) - f.width / 2, a1 = (f.along ?? 0) + f.width / 2
-    const hit = (o: { wall: WallName; start: number; width: number }, y0: number, y1: number) => o.wall === f.wall && o.start < a1 && a0 < o.start + o.width && y0 < top && (f.elevation ?? 0) < y1
+    const hit = (o: { wall: WallName; edge?:string; start: number; width: number }, y0: number, y1: number) => (project.room.boundary ? o.edge===f.edge : o.wall === f.wall) && o.start < a1 && a0 < o.start + o.width && y0 < top && (f.elevation ?? 0) < y1
     if (project.doors.some(d => hit(d, 0, d.height)) || project.windows.some(w => hit(w, w.sill, w.sill + w.height))) result.push('Covers a door or window on this wall')
-    if (project.walls?.[f.wall]?.type !== 'solid') result.push('This wall is not solid — move the mirror to a solid wall')
+    if (!project.room.boundary && f.wall && project.walls?.[f.wall]?.type !== 'solid') result.push('This wall is not solid — move the mirror to a solid wall')
     if (top > project.room.ceiling + .01) result.push('Taller than the wall')
   }
   if (isCeilingKind(f.kind)) {
@@ -277,7 +319,7 @@ export function warnings(f: Furniture, all: Furniture[], project: Project): stri
   if (blocked) result.push('Blocks the door swing or entry clearance')
   else if (!isOutdoorItem(f) && f.kind !== 'part') {
     const samples = edgeSamples(f)
-    if (project.doors.some(door => samples.map(p => toWall(door.wall, project, p)).some(w => w.along > door.start - 30 && w.along < door.start + door.width + 30 && w.inward > 0 && w.inward < 130))) result.push('Narrows the entry circulation area')
+    if (project.doors.some(door => samples.map(p => toWall(door.wall, project, p, door.edge)).some(w => w.along > door.start - 30 && w.along < door.start + door.width + 30 && w.inward > 0 && w.inward < 130))) result.push('Narrows the entry circulation area')
   }
   return result
 }
@@ -286,6 +328,7 @@ export function warnings(f: Furniture, all: Furniture[], project: Project): stri
 export function clampInside(f: Furniture, project: RoomLike): Furniture | null {
   if (![f.width,f.depth,f.x,f.y,f.rotation].every(Number.isFinite) || f.width<=0 || f.depth<=0) return null
   if (f.mount === 'wall') return mountOnWall(f, project)
+  if (project.room.boundary && !(isOutdoorItem(f) && exterior(project))) return inside(f, project) ? f : null
   const b=bounds(f), r=areaFor(f,project)
   const offX=f.x-(b.minX+b.maxX)/2, offY=f.y-(b.minY+b.maxY)/2
   const halfW=(b.maxX-b.minX)/2, halfD=(b.maxY-b.minY)/2
@@ -297,7 +340,19 @@ export function clampInside(f: Furniture, project: RoomLike): Furniture | null {
  *  searches outward for the nearest free position. Falls back to the clamped
  *  position when no free spot exists (the overlap then shows as a warning). */
 export function placeNear(f: Furniture, others: Furniture[], project: Project): { item: Furniture; free: boolean } | null {
-  const clamped = clampInside(f, project)
+  let clamped = clampInside(f, project)
+  if (!clamped && project.room.boundary) {
+    // Insertion starts near the requested position. Direct dragging still rejects invalid locations.
+    const step = Math.max(5, Math.min(f.width, f.depth) / 4)
+    const { width, depth } = project.room
+    let distance = Infinity
+    for (let y = 0; y <= depth; y += step) for (let x = 0; x <= width; x += step) {
+      const dist = Math.hypot(x - f.x, y - f.y)
+      if (dist >= distance) continue
+      const at = { ...f, x, y }
+      if (inside(at, project)) { clamped = at; distance = dist }
+    }
+  }
   if (!clamped) return null
   if (!collides(clamped, others)) return { item: clamped, free: true }
   const step = 5, maxR = Math.max(project.room.width, project.room.depth)
@@ -316,6 +371,7 @@ export function placeNear(f: Furniture, others: Furniture[], project: Project): 
   return { item: clamped, free: false }
 }
 export function snapToWalls(f: Furniture, project: RoomLike, threshold=12): Furniture {
+  if (project.room.boundary) return f
   const next={...f}; const b=bounds(next), r=interior(project)
   if (Math.abs(b.minX-r.left)<threshold) next.x+=r.left-b.minX
   else if (Math.abs(r.right-b.maxX)<threshold) next.x+=r.right-b.maxX
@@ -343,6 +399,23 @@ export function openingIssues(project: Project, wall: WallName, type: 'solid' | 
  *  `project`; returns an error message when no valid arrangement exists. */
 export function fitOpenings(project: Project): string | null {
   const { room, doors, windows, ac } = project
+  if (room.boundary) {
+    const b = room.boundary, fs = frames(b), outer = outerBoundary(b, fs)
+    const openings = [...doors.map(o => ({ ...o, sill: 0 })), ...windows]
+    for (const [i, o] of openings.entries()) {
+      const label = o.name || `Opening ${i+1}`
+      const index = b.wallIds.indexOf(o.edge ?? ''), f = fs[index]
+      if (!f) return `${label} has no matching boundary wall.`
+      const along = (p: Point) => (p.x-f.ox)*f.ax + (p.y-f.oy)*f.ay
+      const low = Math.max(0, along(outer[index])), high = Math.min(f.length, along(outer[(index+1)%fs.length]))
+      if (![o.start,o.width,o.sill,o.height].every(Number.isFinite) || o.start < 0 || o.start < low-.001 || o.width < 10 ||
+          o.start+o.width > f.length || o.start+o.width > high+.001 || o.height <= 0 || o.sill < 0 || o.sill+o.height > room.ceiling+.001) {
+        return `${label} does not fit between the wall joins and ceiling. Check its offset, width and height.`
+      }
+      if (openings.slice(0,i).some(p => p.edge===o.edge && p.start<o.start+o.width && o.start<p.start+p.width && p.sill<o.sill+o.height && o.sill<p.sill+p.height)) return `${label} overlaps another opening.`
+    }
+    return null
+  }
   const len = (w: WallName) => wallFrame(w, project).length
   const type = (w: WallName) => project.walls?.[w]?.type ?? 'solid'
   const fit = (o: { wall: WallName; start: number; width: number }, label: string) => {
@@ -392,7 +465,8 @@ export function fitOpenings(project: Project): string | null {
 export function resizeRoom(project: Project, room: { width: number; depth: number; ceiling: number }):
   { project: Project; moved: number; overlapping: string[] } | { error: string } {
   const next: Project = clone(project)
-  next.room = { ...room }
+  if (project.room.boundary && (room.width !== project.room.width || room.depth !== project.room.depth)) return { error: 'Edit the measured outline in Draft, then generate a new room.' }
+  next.room = { ...room, boundary: project.room.boundary }
   const openingError = fitOpenings(next)
   if (openingError) return { error: openingError }
   let moved = 0

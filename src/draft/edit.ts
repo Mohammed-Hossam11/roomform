@@ -19,7 +19,7 @@ export function convertToPoly(doc: Doc, id: string): Result {
   if (e.kind === 'poly') return ok(doc)
   if (doc.entities.some(x => x.kind === 'door' || x.kind === 'window' ? x.host === id && typeof x.side === 'string' : false))
     p.name = e.name
-  const entities = doc.entities.map(x => x.id === id ? p : (x.kind === 'door' || x.kind === 'window') && x.host === id && typeof x.side === 'string' ? { ...x, side: ['top', 'right', 'bottom', 'left'].indexOf(x.side) } : x)
+  const entities = doc.entities.map(x => x.id === id ? p : (x.kind === 'door' || x.kind === 'window') && x.host === id && typeof x.side === 'string' ? (()=>{const reverse=x.side==='bottom'||x.side==='left', length=Math.hypot(p.pts[x.side==='bottom'?2:3].x-p.pts[x.side==='bottom'?3:0].x,p.pts[x.side==='bottom'?2:3].y-p.pts[x.side==='bottom'?3:0].y);return {...x,side:['top','right','bottom','left'].indexOf(x.side),offset:reverse?length-x.offset-x.width:x.offset,mo:reverse?undefined:x.mo,hinge:reverse?(x.hinge==='start'?'end' as const:'start' as const):x.hinge}})() : x)
   return ok({ ...doc, entities }, `${e.name} is now an editable outline.`)
 }
 const hasOpenings = (doc: Doc, id: string) => doc.entities.some(x => (x.kind === 'door' || x.kind === 'window') && x.host === id)
@@ -55,11 +55,13 @@ export function roundCorner(doc: Doc, id: string, vertex: number, size: number, 
   if (hasOpenings(doc, id)) return fail(OPEN_MSG, [id])
   const n = p.pts.length
   if (!p.closed && (vertex <= 0 || vertex >= n - 1)) return fail('Tap a corner between two edges.', [id])
+  if(p.me[(vertex-1+n)%n]||p.me[vertex])return fail('Clear the confirmed corner measurements before editing the corner.',[id])
   const prev = p.pts[(vertex - 1 + n) % n], c = p.pts[vertex], next = p.pts[(vertex + 1) % n]
-  let ins: Point[]
+  let ins: Point[], center: Point | undefined
   if (mode === 'fillet') {
     const f = filletCorner(prev, c, next, size)
     if (!f) return fail('That radius does not fit this corner. Try a smaller radius.', [id])
+    center=f.center
     const steps = Math.max(4, Math.ceil(Math.abs(f.sweep) / 6)), a0 = Math.atan2(f.t0.y - f.center.y, f.t0.x - f.center.x), r = Math.hypot(f.t0.x - f.center.x, f.t0.y - f.center.y)
     ins = Array.from({ length: steps + 1 }, (_, i) => { const a = a0 + (f.sweep * Math.PI / 180) * i / steps; return i === 0 ? f.t0 : i === steps ? f.t1 : { x: f.center.x + r * Math.cos(a), y: f.center.y + r * Math.sin(a) } })
   } else {
@@ -72,7 +74,9 @@ export function roundCorner(doc: Doc, id: string, vertex: number, size: number, 
   const me = [...p.me]; me.splice(Math.max(0, vertex - 1), 2, ...Array(ins.length + 1).fill(null))
   const d = convertToPoly(doc, id); const base = d.ok ? d.doc : doc
   const meFixed = pts.map((_, i) => me[i] ?? null).slice(0, p.closed ? pts.length : pts.length - 1)
-  return ok(put(base, { ...p, pts, me: meFixed }), mode === 'fillet' ? 'Corner rounded (drawn as short straight segments).' : 'Corner cut.')
+  const fillets=p.fillets?.filter(f=>!f.segments.includes(vertex)&&!f.segments.includes((vertex-1+n)%n)).map(f=>({...f,segments:f.segments.map(i=>i>=vertex?i+ins.length-1:i)}))??[]
+  if(center)fillets.push({center,radius:size,segments:Array.from({length:ins.length-1},(_,i)=>vertex+i)})
+  return ok(put(base, { ...p, pts, me: meFixed, fillets }), mode === 'fillet' ? 'Corner rounded.' : 'Corner cut.')
 }
 export function joinLines(doc: Doc, aId: string, bId: string, tol = 3): Result {
   const a = byId(doc, aId), b = byId(doc, bId)

@@ -1,4 +1,5 @@
 import { useEffect, type KeyboardEvent, type MouseEvent } from 'react'
+import { NumberField } from '../ui'
 import { X } from 'lucide-react'
 import { cmToMm, formatMm } from './model.ts'
 import type { Point, Unit, Wardrobe } from './model.ts'
@@ -10,7 +11,7 @@ export type { WardrobeFigures } from './wardrobeFigures.ts'
 
 type Field = 'wardW' | 'wardD' | 'wardH' | 'wardUpper'
 type Anchor = { x: number; y: number } | null
-type Props = { w: Wardrobe; unit: Unit; onEdit: (field: Field, anchor: Anchor) => void; onClose: () => void }
+type Props = { w: Wardrobe; unit: Unit; onEdit: (field: Field, anchor: Anchor) => void; onClose: () => void; onConfigure: (w: Wardrobe) => void }
 
 const C = { ok: 'var(--cy,#64E7FA)', est: 'var(--am,#FFBD6F)', ge: 'var(--ge,#EDF6FF)', mt: 'var(--mt,#9DAFC4)' }
 
@@ -68,7 +69,7 @@ function View({ title, vb, children }: { title: string; vb: [number, number, num
   )
 }
 
-export default function WardrobeViews({ w, unit, onEdit, onClose }: Props) {
+export default function WardrobeViews({ w, unit, onEdit, onClose, onConfigure }: Props) {
   useEffect(() => {
     const k = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', k)
@@ -79,6 +80,10 @@ export default function WardrobeViews({ w, unit, onEdit, onClose }: Props) {
   const W = Math.max(1, w.w), H = Math.max(1, w.h), D = Math.max(1, w.d)
   const U = Math.min(Math.max(0, w.upperH), H), p = Math.max(0, w.panel)
   const nU = Math.max(1, Math.round(w.upperDoors || 1)), nL = Math.max(1, Math.round(w.lowerDoors || 1))
+  const compartments=w.compartments?.length===nL?w.compartments:Array.from({length:nL},()=>({width:W/nL,shelves:w.shelves,drawers:w.drawers,hanging:false}))
+  const sum=compartments.reduce((s,c)=>s+c.width,0)||W
+  let start=0
+  const sections=compartments.map(c=>{const width=c.width*W/sum,entry={...c,width,start};start+=width;return entry})
   const L = (v: number) => formatMm(cmToMm(v), unit) + unit
   const okW = !!w.mw, okD = !!w.md, okH = !!w.mh, okU = !!w.mu
 
@@ -97,18 +102,18 @@ export default function WardrobeViews({ w, unit, onEdit, onClose }: Props) {
     ...(fg.mainH > 0 ? [{ a: { x: W, y: U }, b: { x: W, y: H }, off: -fg1, label: L(fg.mainH) }] : []),
     ...(U > 0 ? [{ a: { x: 0, y: 0 }, b: { x: fg.upperDoorW, y: 0 }, off: -fg1, label: `${nU} × ${L(fg.upperDoorW)}` }] : []),
   ]
-  const drawerH = Math.min(20, fg.mainH / (w.drawers + 1 || 1))
   const front = (
     <View title="Front" vb={[-ff, -fg1 - ff, W + fg1 * 2.3 + ff * 3, H + fg1 * 3 + ff * 2.5]}>
       <rect x={0} y={0} width={W} height={H} {...geo(ff)} />
       {p > 0 && W > 2 * p && H > 2 * p && <rect x={p} y={p} width={W - 2 * p} height={H - 2 * p} {...thin(ff)} />}
       {U > 0 && U < H && line(0, U, W, U, geo(ff))}
-      {U > 0 && Array.from({ length: nU - 1 }, (_, i) => line(W * (i + 1) / nU, 0, W * (i + 1) / nU, U, { key: 'u' + i, ...thin(ff) }))}
-      {fg.mainH > 0 && Array.from({ length: nL - 1 }, (_, i) => line(W * (i + 1) / nL, U, W * (i + 1) / nL, H, { key: 'l' + i, ...thin(ff) }))}
-      {Array.from({ length: Math.max(0, Math.min(40, w.shelves)) }, (_, i) =>
-        line(p, U + fg.mainH * (i + 1) / (w.shelves + 1), W - p, U + fg.mainH * (i + 1) / (w.shelves + 1), { key: 's' + i, ...thin(ff), strokeDasharray: `${ff * 0.5} ${ff * 0.4}` }))}
-      {Array.from({ length: Math.max(0, Math.min(12, w.drawers)) }, (_, i) =>
-        <rect key={'d' + i} x={p} y={H - p - drawerH * (i + 1)} width={Math.max(0, W - 2 * p)} height={drawerH} {...thin(ff)} />)}
+      {U>0&&(nU===nL?sections.slice(1).map(s=>s.start):Array.from({length:nU-1},(_,i)=>W*(i+1)/nU)).map(x=>line(x,0,x,U,{key:'u'+x,...thin(ff)}))}
+      {sections.map((s,j)=>{const dh=Math.min(20,fg.mainH/(s.drawers+2));return <g key={j}>
+        {j>0&&line(s.start,U,s.start,H,thin(ff))}
+        {Array.from({length:Math.min(20,s.shelves)},(_,i)=>{const y=U+fg.mainH*(i+1)/(s.shelves+1);return line(s.start+p,y,s.start+s.width-p,y,{key:'s'+i,...thin(ff),strokeDasharray:'3 2'})})}
+        {Array.from({length:Math.min(10,s.drawers)},(_,i)=><rect key={'d'+i} x={s.start+p} y={H-p-dh*(i+1)} width={Math.max(0,s.width-2*p)} height={dh} {...thin(ff)}/>)}
+        {s.hanging&&line(s.start+p,U+fg.mainH*.12,s.start+s.width-p,U+fg.mainH*.12,geo(ff))}
+      </g>})}
       {frontDims.map((d, i) => <DimLine key={i} d={d} fs={ff} onEdit={onEdit} />)}
     </View>
   )
@@ -126,7 +131,7 @@ export default function WardrobeViews({ w, unit, onEdit, onClose }: Props) {
       {p > 0 && W > 2 * p && D > 2 * p && <rect x={p} y={p} width={W - 2 * p} height={D - 2 * p} {...thin(tf)} />}
       <text x={W / 2} y={tf * 1.1} textAnchor="middle" fontSize={tf * 0.8} fill={C.mt} stroke="none">back</text>
       {line(0, D, W, D, { stroke: C.ge, strokeWidth: tf * 0.22 })}
-      {Array.from({ length: nL - 1 }, (_, i) => line(W * (i + 1) / nL, D - Math.min(D, Math.max(p, 1) * 2), W * (i + 1) / nL, D, { key: 't' + i, ...thin(tf) }))}
+      {sections.slice(1).map(s=>line(s.start,p,s.start,D,{key:'t'+s.start,...thin(tf)}))}
       {topDims.map((d, i) => <DimLine key={i} d={d} fs={tf} onEdit={onEdit} />)}
     </View>
   )
@@ -178,9 +183,19 @@ export default function WardrobeViews({ w, unit, onEdit, onClose }: Props) {
             </button>
           ))}
         </div>
-        {front}
-        {top}
-        {side}
+        <details className="wv-config"><summary>Doors and compartments</summary>
+          <div className="field-grid">
+            <NumberField label="Upper doors" value={w.upperDoors} min={1} max={12} suffix="" onChange={n=>onConfigure({...w,upperDoors:Math.round(n)})}/>
+            <NumberField label="Lower doors" value={w.lowerDoors} min={1} max={12} suffix="" onChange={n=>onConfigure({...w,lowerDoors:Math.round(n),compartments:undefined})}/>
+          </div>
+          {sections.map((s,i)=><details key={i}><summary>Section {i+1} · {L(s.width)}</summary><div className="field-grid">
+            <NumberField label="Width" value={s.width} min={10} max={nL>1?W-10*(nL-1):W} step={.1} onChange={width=>{if(nL<2)return;const rest=W-s.width;onConfigure({...w,compartments:sections.map(({start:_,...c},j)=>({...c,width:j===i?width:c.width*(W-width)/rest}))})}}/>
+            <NumberField label="Shelves" value={s.shelves} min={0} max={20} suffix="" onChange={shelves=>onConfigure({...w,compartments:sections.map(({start:_,...c},j)=>j===i?{...c,shelves:Math.round(shelves)}:c)})}/>
+            <NumberField label="Drawers" value={s.drawers} min={0} max={10} suffix="" onChange={drawers=>onConfigure({...w,compartments:sections.map(({start:_,...c},j)=>j===i?{...c,drawers:Math.round(drawers)}:c)})}/>
+            <label className="check-row"><input type="checkbox" checked={s.hanging} onChange={e=>onConfigure({...w,compartments:sections.map(({start:_,...c},j)=>j===i?{...c,hanging:e.target.checked}:c)})}/> Hanging section</label>
+          </div></details>)}
+        </details>
+        <div className="wv-views">{front}{side}{top}</div>
         <p className="wv-note">
           Main section {L(fg.mainH)} · inner {L(fg.innerW)} × {L(fg.innerD)} × {L(fg.innerH)} (panel {L(p)}).
           Tap a cyan/amber value to edit it; grey values are derived.
