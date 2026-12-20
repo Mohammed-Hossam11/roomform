@@ -122,3 +122,4 @@
 @media(max-height:500px){.rf-head{min-height:48px}.rf-status{display:none}}
 @media(pointer:coarse){.rf-dimlbl{min-height:32px;font-size:14px}}
 .rf-sketches{width:44px;padding:0;font-size:0;color:transparent;background:var(--pn) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' fill='none' stroke='%23EDF6FF' stroke-width='2' stroke-linecap='round' viewBox='0 0 24 24'%3E%3Cpath d='M4 6h16M4 12h16M4 18h10'/%3E%3C/svg%3E") center/20px no-repeat}
+.rf-panel-body>*{flex:none}
