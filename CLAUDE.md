@@ -81,6 +81,10 @@ keep the two files in sync.
   `Models3D.tsx`, `extra.top` is the surface height other items can rest on),
   `placement.ts` + `Placement3D.tsx` (3D drag-and-drop / "Place in 3D": one pure resolver decides
   floor / tabletop / wall / ceiling placement and validity, the hologram preview shows exactly that),
+  `Draft.tsx` + `draftGeometry.ts` + `draft.css` (RoomForm Draft: measured sketches from laser readings,
+  stored under `roomform-drafts-v1`, never `roomform-studio`; pointer events only, a Pencil makes touches
+  pan/zoom, palm touches are ignored while the pen is down; `shapesOf`/`roomOf` pick the room out of a sketch
+  that also holds furniture; geometry is cm, rooms are created only from a confirmed rectangle),
   `style.css` (desktop styles first, then the `@media (max-width:820px)` mobile
   section at the end).
 

@@ -64,7 +64,7 @@ export function NewRoomModal({ initial, onCreate, onClose, onTemplate, templateE
   const [error, setError] = useState('')
   const pickType = (t: RoomType) => {
     const p = roomTypes[t]; setType(t)
-    setDims({ width: String(fromCm(p.width, unit)), depth: String(fromCm(p.depth, unit)), ceiling: String(fromCm(p.ceiling, unit)) })
+    setDims(d => initial ? { ...d, ceiling: String(fromCm(p.ceiling, unit)) } : { width: String(fromCm(p.width, unit)), depth: String(fromCm(p.depth, unit)), ceiling: String(fromCm(p.ceiling, unit)) })
     if (!name.trim() || Object.values(roomTypes).some(r => r.name === name || r.name.replace(' Room', '') === name || name === 'Garden Room')) setName(t === 'standard' ? 'New Room' : t === 'custom' ? 'Custom Room' : p.name)
   }
   const switchUnit = (u: Unit) => { if (u === unit) return; setDims(d => Object.fromEntries(Object.entries(d).map(([k, v]) => [k, Number.isFinite(Number(v)) && v.trim() ? String(fromCm(toCm(Number(v), unit), u)) : v])) as typeof d); setUnit(u) }

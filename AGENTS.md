@@ -73,3 +73,10 @@ Pushing to `main` deploys https://mohammed-hossam11.github.io/roomform/ via
   Pages base path `/roomform/` working, and must never delete or reset saved
   room data in LocalStorage.
 - Report the commit hash and whether the deployment could be verified.
+
+## RoomForm Draft (keep in sync with CLAUDE.md "Key files")
+
+`Draft.tsx` + `draftGeometry.ts` + `draft.css` (RoomForm Draft: measured sketches from laser readings,
+stored under `roomform-drafts-v1`, never `roomform-studio`; pointer events only, a Pencil makes touches
+pan/zoom, palm touches are ignored while the pen is down; `shapesOf`/`roomOf` pick the room out of a sketch
+that also holds furniture; geometry is cm, rooms are created only from a confirmed rectangle).

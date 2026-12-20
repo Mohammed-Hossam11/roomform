@@ -1,204 +1,403 @@
 import {useEffect,useRef,useState,type ComponentProps,type PointerEvent} from 'react'
-import {ArrowLeft,Undo2,Redo2,Plus,Minus,Maximize,Printer,Trash2,Hand,RectangleHorizontal,Slash,MousePointer2} from 'lucide-react'
-import {Modal} from './ui'
+import {ArrowLeft,Undo2,Redo2,Plus,Minus,Maximize,Printer,Trash2,Hand,RectangleHorizontal,Slash,MousePointer2,PencilLine} from 'lucide-react'
+import {Modal,useDialogs} from './ui'
 import {NewRoomModal} from './Rooms'
-import {box,distance,lengthOf,outline,resize,snap,type Edge,type Point} from './draftGeometry'
+import {bounds,box,conflicts,distance,lengthOf,resize,shapesOf,roomOf,snap,type Edge,type Point,type Shape} from './draftGeometry'
 import './draft.css'
 
-const key='roomform-drafts-v1'
+/* ---------- storage ---------- */
+const KEY='roomform-drafts-v1',PREFS='roomform-drafts-prefs'
 type Sheet={name:string;edges:Edge[]}
-const empty=(n:number):Sheet=>({name:'Sketch '+n,edges:[]})
-function load(){
+const blank=(n:number):Sheet=>({name:'Sketch '+n,edges:[]})
+const num=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)
+const point=(p:any):Point|null=>num(p?.x)&&num(p?.y)?{x:p.x,y:p.y}:null
+function cleanEdge(e:any):Edge|null{
+  const a=point(e?.a),b=point(e?.b)
+  return a&&b&&distance(a,b)>0?(e.locked===true?{a,b,locked:true}:{a,b}):null
+}
+/** Reads saved sketches. Anything unreadable is copied to a backup key first, never discarded. */
+function loadSheets():{sheets:Sheet[];persist:boolean;notice:string}{
+  let raw:string|null=null
+  try{raw=localStorage.getItem(KEY)}catch{return {sheets:[blank(1)],persist:false,notice:''}}
+  if(!raw)return {sheets:[blank(1)],persist:true,notice:''}
+  let sheets:Sheet[]=[],damaged=false
   try{
-    const raw=localStorage.getItem(key)
-    if(raw){
-      const data:Sheet[]=JSON.parse(raw)
-      if(Array.isArray(data)&&data.length&&data.every(s=>typeof s.name==='string'&&Array.isArray(s.edges)&&s.edges.every(e=>Number.isFinite(lengthOf(e))&&lengthOf(e)>0)))return data
-      throw Error()
+    const data=JSON.parse(raw)
+    if(!Array.isArray(data))throw Error()
+    for(const s of data){
+      if(typeof s?.name!=='string'||!Array.isArray(s.edges)){damaged=true;continue}
+      const edges=s.edges.map(cleanEdge).filter(Boolean) as Edge[]
+      if(edges.length!==s.edges.length)damaged=true
+      sheets.push({name:s.name.slice(0,55),edges})
     }
-  }catch{return null}
-  return [empty(1)]
+    if(!data.length)damaged=true
+  }catch{damaged=true}
+  if(!damaged)return {sheets,persist:true,notice:''}
+  try{
+    localStorage.setItem(KEY+'-backup-'+Date.now(),raw)
+    return {sheets:sheets.length?sheets:[blank(1)],persist:true,notice:'Some saved sketch data was unreadable. A backup copy was kept.'}
+  }catch{
+    return {sheets:sheets.length?sheets:[blank(1)],persist:false,notice:'Saved sketches could not be backed up, so nothing is saved this session.'}
+  }
 }
-function bounds(edges:Edge[]){
-  const pts=edges.flatMap(e=>[e.a,e.b])
-  const xs=pts.map(p=>p.x),ys=pts.map(p=>p.y)
-  const x=Math.min(...xs),y=Math.min(...ys)
-  return {x,y,width:Math.max(...xs)-x,depth:Math.max(...ys)-y}
+const units={mm:{f:.1,digits:0},cm:{f:1,digits:1},m:{f:100,digits:3}}
+type Unit=keyof typeof units
+function loadPrefs():{unit:Unit;active:number}{
+  try{
+    const p=JSON.parse(localStorage.getItem(PREFS)||'{}')
+    return {unit:p.unit in units?p.unit:'cm',active:Number.isInteger(p.active)&&p.active>=0?p.active:0}
+  }catch{return {unit:'cm',active:0}}
 }
-const units={mm:.1,cm:1,m:100}
+
+/* ---------- small helpers ---------- */
 const tools={Rectangle:RectangleHorizontal,Line:Slash,Measure:MousePointer2,Pan:Hand}
-const clamp=(v:number)=>Math.max(.01,Math.min(80,v))
+type Tool=keyof typeof tools
+type View={x:number;y:number;z:number}
+const clampZoom=(v:number)=>Math.max(.01,Math.min(80,v))
 const mid=(a:Point,b:Point)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2})
-const round=(v:number)=>Number(v.toFixed(3))
-type Event=PointerEvent<SVGSVGElement>
+const trim=(v:number,digits:number)=>String(Number(v.toFixed(digits)))
+const niceStep=(cm:number)=>{const p=10**Math.floor(Math.log10(cm));const m=cm/p;return (m>=5?5:m>=2?2:1)*p}
+type Drag={down:Point;start:Point;panning:boolean;hit:number;moved:number;type:string}
+type Entry={pointer:Point;type:string}
+
 export default function Draft({onBack,onCreate}:{onBack:()=>void;onCreate:ComponentProps<typeof NewRoomModal>['onCreate']}){
-  const [initial]=useState(load)
-  const [sheets,setSheets]=useState(initial??[empty(1)])
-  const [failed,setFailed]=useState(!initial)
-  const [id,select]=useState(0)
-  const {edges,name}=sheets[id]
-  const [undo,past]=useState<Edge[][]>([]),[redo,future]=useState<Edge[][]>([])
-  const [tool,setTool]=useState<keyof typeof tools>(edges.length?'Measure':'Rectangle')
-  const [unit,setUnit]=useState<keyof typeof units>('cm')
-  const label=(e:Edge)=>round(lengthOf(e)/units[unit])+' '+unit
-  const [index,edit]=useState(-1),[value,enter]=useState(''),[error,warn]=useState('')
-  const [create,room]=useState(false)
-  const [preview,show]=useState<Edge[]>([])
+  const [loaded]=useState(loadSheets)
+  const [prefs0]=useState(loadPrefs)
+  const [sheets,setSheets]=useState(loaded.sheets)
+  const [active,setActive]=useState(Math.min(prefs0.active,loaded.sheets.length-1))
+  const [saveError,setSaveError]=useState(!loaded.persist)
+  const {edges,name}=sheets[active]
+  const [past,setPast]=useState<Edge[][]>([]),[future,setFuture]=useState<Edge[][]>([])
+  const [tool,setTool]=useState<Tool>(edges.length?'Measure':'Rectangle')
+  const [unit,setUnit]=useState<Unit>(prefs0.unit)
+  const [editing,setEditing]=useState(-1)
+  const [entry,setEntry]=useState(''),[entryError,setEntryError]=useState(''),[blockers,setBlockers]=useState<number[]>([])
+  const [creating,setCreating]=useState(false)
+  const [preview,setPreview]=useState<Edge[]>([])
+  const [view,setViewState]=useState<View>({x:0,y:0,z:1})
+  const [penMode,setPenMode]=useState(false)
+  const dialogs=useDialogs()
   const canvas=useRef<SVGSVGElement>(null)
-  const [view,move]=useState({x:0,y:0,z:1})
-  const screen=(p:Point)=>({x:p.x*view.z+view.x,y:p.y*view.z+view.y})
-  const world=(p:Point)=>({x:(p.x-view.x)/view.z,y:(p.y-view.y)/view.z})
-  const pointers=useRef(new Map<number,Point>()).current
-  const drag=useRef<{start:Point;down:Point;hit:number}|null>(null)
-  const stats=outline(edges)
-  const measured=edges.filter(e=>e.locked).length
+  // The view lives in a ref as well, so several pointer events in one frame always build on each other.
+  const viewRef=useRef(view)
+  const pointers=useRef(new Map<number,Entry>()).current
+  const drag=useRef<Drag|null>(null)
+  const penDown=useRef(false),penSeen=useRef(false)
+  const edgesRef=useRef(edges);edgesRef.current=edges
+
+  const shapes=shapesOf(edges),room=roomOf(shapes)
+  const confirmed=edges.filter(e=>e.locked).length
+  const {f:unitFactor,digits}=units[unit]
+  const fmt=(cm:number)=>trim(cm/unitFactor,digits)+' '+unit
+
+  const setView=(next:View)=>{viewRef.current=next;setViewState(next)}
+  const screen=(p:Point,v=view)=>({x:p.x*v.z+v.x,y:p.y*v.z+v.y})
+  const world=(p:Point)=>{const v=viewRef.current;return {x:(p.x-v.x)/v.z,y:(p.y-v.y)/v.z}}
+  const setEdges=(list:Edge[])=>setSheets(all=>all.map((s,i)=>i===active?{...s,edges:list}:s))
+  const rename=(v:string)=>setSheets(all=>all.map((s,i)=>i===active?{...s,name:v}:s))
+
   function fit(list:Edge[]){
     const el=canvas.current
-    if(!el||!list.length){move({x:0,y:0,z:1});return}
-    const {width,depth,x,y}=bounds(list)
-    const z=clamp(Math.min((el.clientWidth-140)/(width||1),(el.clientHeight-130)/(depth||1)))
-    move({z,x:el.clientWidth/2-(x+width/2)*z,y:el.clientHeight/2-(y+depth/2)*z})
+    if(!el)return
+    if(!list.length)return setView({x:0,y:0,z:1})
+    const b=bounds(list)
+    // Room for the dimension labels on every side, and for the zoom buttons and scale bar below.
+    const gx=el.clientWidth<600?110:170,gy=180
+    const z=clampZoom(Math.min((el.clientWidth-gx)/(b.width||1),(el.clientHeight-gy)/(b.depth||1)))
+    setView({z,x:el.clientWidth/2-(b.x+b.width/2)*z,y:el.clientHeight/2-20-(b.y+b.depth/2)*z})
   }
-  const current=useRef(edges)
-  current.current=edges
-  useEffect(()=>{
-    const observer=new ResizeObserver(()=>fit(current.current))
-    observer.observe(canvas.current!)
-    return ()=>observer.disconnect()
-  },[id])
-  useEffect(()=>{
-    if(!initial)return
-    try{localStorage.setItem(key,JSON.stringify(sheets));setFailed(false)}catch{setFailed(true)}
-  },[sheets,initial])
-  function change(patch:Partial<Sheet>){
-    setSheets(sheets.map((s,i)=>i===id?{...s,...patch}:s))
-  }
-  function commit(list:Edge[]){
-    past([...undo.slice(-49),edges]);future([]);change({edges:list});edit(-1)
-  }
-  function switchTo(i:number){
-    select(i);past([]);future([]);setTool(sheets[i]?.edges.length?'Measure':'Rectangle')
+  /** Re-frame only when the sketch has left the screen; never throw away a deliberate zoom. */
+  function keepVisible(list:Edge[]){
+    const el=canvas.current
+    if(!el||!list.length)return
+    const b=bounds(list),v=viewRef.current,m=70
+    const a=screen({x:b.x,y:b.y},v),c=screen({x:b.x+b.width,y:b.y+b.depth},v)
+    if(a.x<m||a.y<m||c.x>el.clientWidth-m||c.y>el.clientHeight-m||(c.x-a.x<40&&c.y-a.y<40))fit(list)
   }
   function zoom(ratio:number,from:Point,to=from){
-    const p=world(from),z=clamp(view.z*ratio)
-    move({x:to.x-p.x*z,y:to.y-p.y*z,z})
+    const v=viewRef.current,p=world(from),z=clampZoom(v.z*ratio)
+    setView({x:to.x-p.x*z,y:to.y-p.y*z,z})
   }
-  function center(){
-    return {x:canvas.current!.clientWidth/2,y:canvas.current!.clientHeight/2}
+  const centre=()=>({x:canvas.current!.clientWidth/2,y:canvas.current!.clientHeight/2})
+  const local=(e:PointerEvent<SVGSVGElement>)=>{const r=e.currentTarget.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}}
+
+  /* ---------- lifecycle ---------- */
+  useEffect(()=>{
+    const el=canvas.current!
+    let size={w:0,h:0}
+    const observer=new ResizeObserver(()=>{
+      const w=el.clientWidth,h=el.clientHeight
+      if(!w||!h)return
+      if(!size.w)fit(edgesRef.current)
+      else{
+        const v=viewRef.current
+        setView({...v,x:v.x+(w-size.w)/2,y:v.y+(h-size.h)/2})
+        if((w>h)!==(size.w>size.h))keepVisible(edgesRef.current)  // iPad rotated
+      }
+      size={w,h}
+    })
+    observer.observe(el)
+    return ()=>observer.disconnect()
+  },[active])
+  useEffect(()=>{
+    if(!loaded.persist)return
+    try{localStorage.setItem(KEY,JSON.stringify(sheets));setSaveError(false)}catch{setSaveError(true)}
+  },[sheets,loaded.persist])
+  useEffect(()=>{try{localStorage.setItem(PREFS,JSON.stringify({unit,active}))}catch{/* preferences are optional */}},[unit,active])
+  useEffect(()=>{
+    // React's onWheel is passive: a native listener is needed to stop the page zooming on trackpad pinch.
+    const el=canvas.current!
+    const wheel=(e:WheelEvent)=>{
+      e.preventDefault()
+      const r=el.getBoundingClientRect(),at={x:e.clientX-r.left,y:e.clientY-r.top}
+      const trackpadScroll=!e.ctrlKey&&!e.metaKey&&e.deltaMode===0&&(e.deltaX!==0||!Number.isInteger(e.deltaY))
+      if(trackpadScroll){const v=viewRef.current;setView({...v,x:v.x-e.deltaX,y:v.y-e.deltaY})}   // two-finger scroll pans
+      else zoom(Math.exp(-e.deltaY*(e.ctrlKey?.01:.002)),at)                                      // wheel or pinch zooms
+    }
+    el.addEventListener('wheel',wheel,{passive:false})
+    return ()=>el.removeEventListener('wheel',wheel)
+  },[])
+  useEffect(()=>{
+    const key=(e:KeyboardEvent)=>{
+      if(editing>=0||creating||dialogs.open||(e.target as HTMLElement).closest('input,textarea,select'))return
+      const mod=e.ctrlKey||e.metaKey
+      if(mod&&e.key.toLowerCase()==='z'){e.preventDefault();if(e.shiftKey)redo();else undo()}
+      else if(mod&&e.key.toLowerCase()==='y'){e.preventDefault();redo()}
+      else if(e.key==='Escape'&&drag.current){drag.current=null;pointers.clear();setPreview([])}
+    }
+    window.addEventListener('keydown',key)
+    return ()=>window.removeEventListener('keydown',key)
+  })
+
+  /* ---------- history ---------- */
+  function commit(list:Edge[]){
+    setPast([...past.slice(-49),edges]);setFuture([]);setEdges(list);closeEditor()
   }
-  function local(e:Event){
-    const r=e.currentTarget.getBoundingClientRect()
-    return {x:e.clientX-r.left,y:e.clientY-r.top}
+  function undo(){
+    if(!past.length)return
+    const prev=past[past.length-1]
+    setFuture([edges,...future]);setPast(past.slice(0,-1));setEdges(prev);keepVisible(prev)
   }
-  function down(e:Event){
-    if(e.button!==0)return
-    e.currentTarget.setPointerCapture(e.pointerId)
+  function redo(){
+    if(!future.length)return
+    const next=future[0]
+    setPast([...past,edges]);setFuture(future.slice(1));setEdges(next);keepVisible(next)
+  }
+  function switchTo(i:number,list=sheets){
+    setActive(i);setPast([]);setFuture([]);closeEditor();setTool(list[i].edges.length?'Measure':'Rectangle')
+  }
+  async function removeSheet(){
+    const ok=await dialogs.confirm({title:'Delete this sketch?',message:`“${name}” and its measurements will be removed from this device. Your RoomForm rooms are not affected.`,confirmLabel:'Delete sketch',danger:true})
+    if(!ok)return
+    const rest=sheets.filter((_,i)=>i!==active)
+    const next=rest.length?rest:[blank(1)]
+    setSheets(next);switchTo(Math.min(active,next.length-1),next)
+  }
+
+  /* ---------- pointer input (touch, mouse and Apple Pencil share one path) ---------- */
+  const snapRadius=(type:string)=>(type==='touch'?24:14)/viewRef.current.z
+  const grid=()=>viewRef.current.z>=8?.1:1
+  function target(p:Point,type:string,from?:Point):Point{
+    const g=grid(),w=world(p)
+    return snap({x:Math.round(w.x/g)*g,y:Math.round(w.y/g)*g},edges,snapRadius(type),from)
+  }
+  function shapeTo(d:Drag,p:Point):Edge[]{
+    const b=target(p,d.type,tool==='Line'?d.start:undefined)
+    return tool==='Rectangle'?box(d.start,b):[{a:d.start,b}]
+  }
+  function down(e:PointerEvent<SVGSVGElement>){
+    if(e.button>1)return
+    if(e.pointerType==='pen')penSeen.current=true
+    // While the Pencil is on the glass, a resting palm or finger must not turn the stroke into a pinch.
+    if(e.pointerType==='touch'&&penDown.current)return
+    try{e.currentTarget.setPointerCapture(e.pointerId)}catch{/* synthetic or already released pointer */}
+    if(e.pointerType==='pen'){penDown.current=true;setPenMode(true)}
     const p=local(e)
-    pointers.set(e.pointerId,p)
-    show([])
-    drag.current=pointers.size===1?{down:p,start:snap(world(p),edges,14/view.z),hit:Number((e.target as Element).closest('[data-edge]')?.getAttribute('data-edge')??-1)}:null
+    pointers.set(e.pointerId,{pointer:p,type:e.pointerType})
+    setPreview([])
+    if(pointers.size!==1){drag.current=null;return}
+    // With a Pencil in use, fingers are for navigating, never for drawing.
+    const panning=e.button===1||tool==='Pan'||tool==='Measure'||(e.pointerType==='touch'&&penSeen.current)
+    const hit=Number((e.target as Element).closest('[data-edge]')?.getAttribute('data-edge')??-1)
+    drag.current={down:p,start:panning?world(p):target(p,e.pointerType),panning,hit,moved:0,type:e.pointerType}
   }
-  function shapes(p:Point){
-    const a=drag.current!.start,b=snap(world(p),edges,14/view.z,tool==='Line'?a:undefined)
-    return tool==='Rectangle'?box(a,b):[{a,b}]
-  }
-  function motion(e:Event){
-    const old=pointers.get(e.pointerId)
-    if(!old)return
+  function motion(e:PointerEvent<SVGSVGElement>){
+    const entry=pointers.get(e.pointerId)
+    if(!entry)return
     const p=local(e)
-    pointers.set(e.pointerId,p)
+    pointers.set(e.pointerId,{...entry,pointer:p})
     if(pointers.size===2){
-      const q=Array.from(pointers).find(([i])=>i!==e.pointerId)![1]
-      zoom(distance(q,p)/Math.max(1,distance(q,old)),mid(q,old),mid(q,p))
+      const other=[...pointers].find(([id])=>id!==e.pointerId)![1].pointer
+      zoom(distance(other,p)/Math.max(1,distance(other,entry.pointer)),mid(other,entry.pointer),mid(other,p))
     }else if(drag.current){
-      if(tool==='Pan'||tool==='Measure')zoom(1,old,p)
-      else show(shapes(p))
+      const d=drag.current
+      d.moved=Math.max(d.moved,distance(p,d.down))
+      if(d.panning)zoom(1,entry.pointer,p)
+      else if(d.moved>=tapSlop(d.type))setPreview(shapeTo(d,p))
     }
   }
-  function up(e:Event){
-    pointers.delete(e.pointerId);show([])
+  const tapSlop=(type:string)=>type==='touch'?10:6
+  function release(id:number){
+    const entry=pointers.get(id)
+    pointers.delete(id)
+    if(entry?.type==='pen')penDown.current=false
+    return entry
+  }
+  function up(e:PointerEvent<SVGSVGElement>){
+    if(!release(e.pointerId))return
+    setPreview([])
     const d=drag.current
     if(!d)return
-    const p=local(e)
-    if(distance(p,d.down)<6){
-      if(d.hit>=0&&d.hit<edges.length&&tool!=='Pan'){edit(d.hit);enter('');warn('')}
-    }else if(tool==='Rectangle'||tool==='Line'){
-      const added=shapes(p)
+    drag.current=null
+    if(d.moved<tapSlop(d.type)){
+      if(d.hit>=0&&d.hit<edges.length&&tool!=='Pan'){setEditing(d.hit);setEntry('');setEntryError('');setBlockers([])}
+    }else if(!d.panning){
+      const added=shapeTo(d,local(e))
       if(added.every(edge=>lengthOf(edge)>=.1)){
         commit([...edges,...added])
         if(tool==='Rectangle')setTool('Measure')
       }
     }
-    drag.current=null
   }
-  function apply(){
-    if(!/^(?:[0-9]+[.,]?[0-9]*|[.,][0-9]+)$/.test(value.trim()))return warn('Enter a decimal length.')
-    const cm=Number(value.replace(',','.'))*units[unit]
-    if(!Number.isFinite(cm)||cm<.1||cm>100000||Math.abs(cm*10-Math.round(cm*10))>1e-6)return warn('Enter 1 mm to 1 km, in whole millimeters.')
-    const list=resize(edges,index,Math.round(cm*10)/10)
-    if(!list||stats&&!outline(list))return warn('This conflicts with the outline or a locked length. Unlock the other edge first.')
-    commit(list);fit(list)
+  function cancel(e:PointerEvent<SVGSVGElement>){
+    release(e.pointerId)
+    if(!pointers.size)drag.current=null
+    setPreview([])
   }
+
+  /* ---------- length entry ---------- */
+  const closeEditor=()=>{setEditing(-1);setBlockers([])}
+  function apply(unlock:number[]=[]){
+    if(!/^(?:[0-9]+[.,]?[0-9]*|[.,][0-9]+)$/.test(entry.trim()))return setEntryError('Enter a decimal length.')
+    const cm=Number(entry.replace(',','.'))*unitFactor
+    if(!Number.isFinite(cm)||cm<.1||cm>100000||Math.abs(cm*10-Math.round(cm*10))>1e-6)return setEntryError('Enter 1 mm to 1 km, in whole millimeters.')
+    const exact=Math.round(cm*10)/10
+    const base=unlock.length?edges.map((e,i)=>unlock.includes(i)?{...e,locked:false}:e):edges
+    const list=resize(base,editing,exact)
+    if(!list){
+      const blocking=conflicts(base,editing,exact)
+      setBlockers(blocking)
+      return setEntryError(blocking.length
+        ?`Conflicts with the confirmed ${blocking.map(i=>fmt(lengthOf(edges[i]))).join(' and ')} edge${blocking.length>1?'s':''}. Opposite walls of a rectangle stay equal.`
+        :'That length would collapse the shape.')
+    }
+    const before=shapes.find(s=>s.indices.includes(editing))
+    if(before?.closed&&!shapesOf(list).find(s=>s.indices.includes(editing))?.closed)return setEntryError('That length would make the outline cross itself or open it.')
+    commit(list);keepVisible(list)
+  }
+
+  /* ---------- labels: pushed outward from the shape and kept apart ---------- */
+  const all=[...edges,...preview]
+  const shapeOfEdge=new Map<number,Shape>()
+  shapes.forEach(s=>s.indices.forEach(i=>shapeOfEdge.set(i,s)))
+  const centroid=(i:number)=>{
+    const list=i<edges.length?(shapeOfEdge.get(i)?.indices.map(j=>edges[j])??[]):preview
+    const pts=list.flatMap(e=>[e.a,e.b].map(p=>screen(p)))
+    return pts.length>2?{x:pts.reduce((s,p)=>s+p.x,0)/pts.length,y:pts.reduce((s,p)=>s+p.y,0)/pts.length}:null
+  }
+  const placed:{x:number;y:number;hx:number;hy:number}[]=[]
+  const labelAt=new Map<number,{x:number;y:number;rot:number;w:number;off:number;nx:number;ny:number;len:number}|null>()
+  all.map((e,i)=>({i,len:distance(screen(e.a),screen(e.b))})).sort((p,q)=>q.len-p.len).forEach(({i,len})=>{
+    const e=all[i],a=screen(e.a),b=screen(e.b),m=mid(a,b)
+    const dx=b.x-a.x,dy=b.y-a.y,l=Math.hypot(dx,dy)||1
+    let nx=-dy/l,ny=dx/l
+    const c=centroid(i)
+    const outward=c?(m.x-c.x)*nx+(m.y-c.y)*ny:(ny>0||(ny===0&&nx<0)?-1:1)   // lone line: label above or to the right
+    if(outward<0){nx=-nx;ny=-ny}
+    let rot=Math.atan2(dy,dx)*180/Math.PI
+    if(rot>90)rot-=180
+    if(rot<=-90)rot+=180
+    const w=fmt(lengthOf(e)).length*8.6+22,cos=Math.abs(Math.cos(rot*Math.PI/180)),sin=Math.abs(Math.sin(rot*Math.PI/180))
+    const hx=cos*w/2+sin*14,hy=sin*w/2+cos*14
+    for(const off of [24,58,92]){
+      const x=m.x+nx*off,y=m.y+ny*off
+      if(!placed.some(q=>Math.abs(q.x-x)<q.hx+hx+3&&Math.abs(q.y-y)<q.hy+hy+3)){
+        placed.push({x,y,hx,hy});labelAt.set(i,{x,y,rot,w,off,nx,ny,len});return
+      }
+    }
+    if(len>=w){const x=m.x+nx*24,y=m.y+ny*24;placed.push({x,y,hx,hy});labelAt.set(i,{x,y,rot,w,off:24,nx,ny,len})}
+    else labelAt.set(i,null)
+  })
+
+  /* ---------- scale bar ---------- */
+  const barCm=niceStep(110/view.z),barPx=barCm*view.z
   const step=20*view.z*10**Math.ceil(Math.log10(1/view.z))
+
+  /* ---------- summary text ---------- */
+  const others=shapes.filter(s=>s!==room)
+  const describe=(s:Shape)=>s.stats?`${fmt(s.bounds.width)} × ${fmt(s.bounds.depth)}${s.stats.rectangle?'':' outline'}, ${trim(s.stats.area/10000,2)} m²`:`open run ${fmt(s.length)}`
+  const hint=!edges.length?'':!room?'Close a shape to see its area.':!room.stats!.rectangle?'RoomForm rooms are rectangular. This outline is measured, but it cannot become a room.':!room.stats!.ready?'Confirm the width and depth to create a room.':''
+  const roomMeasured=!!room&&(room.stats!.ready||room.indices.every(i=>edges[i].locked))
+  const sheetsList=sheets
+
   return <div className="rf-draft">
     <div className="rf-row">
       <button onClick={onBack} aria-label="Back to RoomForm"><ArrowLeft/></button>
       <strong>RoomForm / Draft</strong>
-      <select aria-label="Saved sketches" value={id} onChange={e=>switchTo(+e.target.value)}>{sheets.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select>
-      <button onClick={()=>{setSheets([...sheets,empty(sheets.length+1)]);switchTo(sheets.length)}}><Plus/> New</button>
-      <button aria-label="Print or save PDF" onClick={()=>{fit(edges);setTimeout(()=>window.print(),150)}}><Printer/></button>
-      <button className="rf-primary" disabled={!stats?.ready} onClick={()=>room(true)}>Create room</button>
+      <button aria-label="Undo" disabled={!past.length} onClick={undo}><Undo2/></button>
+      <button aria-label="Redo" disabled={!future.length} onClick={redo}><Redo2/></button>
+      <select aria-label="Measurement units" value={unit} onChange={e=>setUnit(e.target.value as Unit)}>{Object.keys(units).map(u=><option key={u}>{u}</option>)}</select>
+      <button className="rf-primary" disabled={!room?.stats?.ready} title={hint} onClick={()=>setCreating(true)}>Create room</button>
     </div>
     <div className="rf-row">
-      <input aria-label="Sketch name" maxLength={55} value={name} onChange={e=>change({name:e.target.value})}/>
-      <span>{failed?'Unable to save • original data preserved':'Saved on this device'}</span>
-      <button aria-label="Undo" disabled={!undo.length} onClick={()=>{fit(undo[undo.length-1]);future([edges,...redo]);change({edges:undo[undo.length-1]});past(undo.slice(0,-1))}}><Undo2/></button>
-      <button aria-label="Redo" disabled={!redo.length} onClick={()=>{fit(redo[0]);past([...undo,edges]);change({edges:redo[0]});future(redo.slice(1))}}><Redo2/></button>
-      <select aria-label="Measurement units" value={unit} onChange={e=>setUnit(e.target.value as keyof typeof units)}>{Object.keys(units).map(u=><option key={u}>{u}</option>)}</select>
+      <input aria-label="Sketch name" maxLength={55} value={name} onChange={e=>rename(e.target.value)}/>
+      <select aria-label="Saved sketches" value={active} onChange={e=>switchTo(+e.target.value)}>{sheetsList.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select>
+      <button aria-label="New sketch" onClick={()=>{const next=[...sheets,blank(sheets.length+1)];setSheets(next);switchTo(next.length-1,next)}}><Plus/><span className="rf-label">New</span></button>
+      <button aria-label="Delete sketch" onClick={removeSheet}><Trash2/></button>
+      <button aria-label="Print or save PDF" onClick={()=>{fit(edges);setTimeout(()=>window.print(),150)}}><Printer/></button>
     </div>
     <div className="rf-sheet">
-      <svg ref={canvas} onPointerDown={down} onPointerMove={motion} onPointerUp={up} onPointerCancel={e=>{pointers.delete(e.pointerId);drag.current=null;show([])}} onWheel={e=>{const r=e.currentTarget.getBoundingClientRect();zoom(Math.exp(-e.deltaY*.002),{x:e.clientX-r.left,y:e.clientY-r.top})}}>
+      <svg ref={canvas} onPointerDown={down} onPointerMove={motion} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel} onContextMenu={e=>e.preventDefault()}>
         <defs><pattern id="draftDots" width={step} height={step} x={view.x} y={view.y} patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#365069"/></pattern></defs>
         <rect width="100%" height="100%" fill="url(#draftDots)"/>
-        {[...edges,...preview].map((edge,i)=>{
-          const a=screen(edge.a),b=screen(edge.b),m=mid(a,b)
-          const vertical=Math.abs(a.x-b.x)<Math.abs(a.y-b.y)
-          const x=m.x+(vertical?24:0),y=m.y+(vertical?0:-24)
-          const width=label(edge).length*9+22
-          return <g key={i} data-edge={i} opacity={i>=edges.length?.6:1}>
+        {all.map((edge,i)=>{
+          const a=screen(edge.a),b=screen(edge.b),lab=labelAt.get(i)
+          const isPreview=i>=edges.length
+          return <g key={i} data-edge={i} opacity={isPreview?.6:1}>
+            {lab&&lab.len>70&&<g stroke="#5f7d99" strokeWidth="1" opacity=".7">
+              <line x1={a.x+lab.nx*lab.off} y1={a.y+lab.ny*lab.off} x2={b.x+lab.nx*lab.off} y2={b.y+lab.ny*lab.off}/>
+              <line x1={a.x} y1={a.y} x2={a.x+lab.nx*(lab.off+6)} y2={a.y+lab.ny*(lab.off+6)}/>
+              <line x1={b.x} y1={b.y} x2={b.x+lab.nx*(lab.off+6)} y2={b.y+lab.ny*(lab.off+6)}/>
+            </g>}
             <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="transparent" strokeWidth="40"/>
-            <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#edf6ff" strokeWidth="2.5"/>
-            {[a,b].map((p,j)=><circle key={j} cx={p.x} cy={p.y} r="4" fill="#fff"/>)}
-            <g transform={'translate('+x+' '+y+') rotate('+(vertical?-90:0)+')'}>
-              <rect x={-width/2} y="-20" width={width} height="40" rx="10" fill="transparent"/>
-              <rect x={-width/2} y="-14" width={width} height="28" rx="8" fill="#193148"/>
-              <text y="5" textAnchor="middle" fontSize="14" fontWeight="600" fill={edge.locked?'#64e7fa':'#ffbd6f'}>{label(edge)}</text>
-            </g>
+            <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={i===editing?'#74e4ef':'#edf6ff'} strokeWidth={i===editing?4:2.5}/>
+            {[a,b].map((p,j)=><circle key={j} cx={p.x} cy={p.y} r="4" fill={i===editing?'#74e4ef':'#fff'}/>)}
+            {lab&&<g transform={`translate(${lab.x} ${lab.y}) rotate(${lab.rot})`}>
+              <rect x={-lab.w/2} y="-20" width={lab.w} height="40" rx="10" fill="transparent"/>
+              <rect x={-lab.w/2} y="-14" width={lab.w} height="28" rx="8" fill="#193148" stroke={i===editing?'#74e4ef':'none'}/>
+              <text y="5" textAnchor="middle" fontSize="14" fontWeight="600" fill={edge.locked?'#64e7fa':'#ffbd6f'}>{fmt(lengthOf(edge))}</text>
+            </g>}
           </g>
         })}
       </svg>
-      {!edges.length&&!preview.length&&<div className="rf-empty"><b>Sketch to measure</b>Drag a rectangle or draw connected lines.<br/>Tap an edge to enter your laser reading.</div>}
-      <div className="rf-zoom"><button aria-label="Zoom in" onClick={()=>zoom(1.3,center())}><Plus/></button><button aria-label="Fit sketch" onClick={()=>fit(edges)}><Maximize/></button><button aria-label="Zoom out" onClick={()=>zoom(1/1.3,center())}><Minus/></button></div>
+      {!edges.length&&!preview.length&&<div className="rf-empty"><b>Sketch to measure</b>Drag a rectangle or draw connected lines.<br/>Tap an edge to enter your laser reading.<br/><small>Apple Pencil draws · two fingers pan and zoom</small></div>}
+      <div className="rf-scale" aria-hidden="true"><i style={{width:barPx}}/>{fmt(barCm)}</div>
+      {penMode&&<div className="rf-pen"><PencilLine size={14}/> Pencil draws · fingers pan &amp; zoom</div>}
+      <div className="rf-zoom"><button aria-label="Zoom in" onClick={()=>zoom(1.3,centre())}><Plus/></button><button aria-label="Fit sketch" onClick={()=>fit(edges)}><Maximize/></button><button aria-label="Zoom out" onClick={()=>zoom(1/1.3,centre())}><Minus/></button></div>
     </div>
-    <div className="rf-info"><b>{name} · </b>{measured}/{edges.length} confirmed · <span>Orange is estimated</span>
-      {stats&&<strong> · {stats.ready||measured===edges.length?'':'≈ '}{round(stats.area/10000)} m² · {round(stats.perimeter/100)} m perimeter</strong>}
-      {stats?.rectangle&&!stats.ready&&' · Confirm width and depth to create a room'}
+    <div className="rf-info" role="status">
+      <b>{name} · </b>
+      <div className="rf-main">{room?<strong>{roomMeasured?'':'≈ '}{trim(room.stats!.area/10000,2)} m² · {trim(room.stats!.perimeter/100,2)} m perimeter{room.stats!.rectangle&&` · ${fmt(room.bounds.width)} × ${fmt(room.bounds.depth)}`}</strong>:<span className="rf-dim">{edges.length?'No closed shape yet':'Nothing drawn yet'}</span>}</div>
+      <div className="rf-sub">{confirmed}/{edges.length} confirmed · <span>orange = estimated</span>{others.length>0&&` · also: ${others.slice(0,2).map(describe).join('; ')}${others.length>2?` +${others.length-2}`:''}`}</div>
+      <div className="rf-sub rf-hint">{saveError?'Unable to save sketches on this device':loaded.notice||hint}</div>
     </div>
-    <div className="rf-row rf-tools">{(Object.keys(tools) as (keyof typeof tools)[]).map(t=>{
+    <div className="rf-row rf-tools">{(Object.keys(tools) as Tool[]).map(t=>{
       const Icon=tools[t]
       return <button key={t} aria-pressed={tool===t} onClick={()=>setTool(t)}><Icon/>{t}</button>
     })}</div>
-    {index>=0&&<Modal className="rf-entry" title="Set length" subtitle={(edges[index].locked?'Confirmed ':'Estimated ')+label(edges[index])} onClose={()=>edit(-1)}>
+    {editing>=0&&edges[editing]&&<Modal className="rf-entry" title="Set length" subtitle={(edges[editing].locked?'Confirmed ':'Estimated ')+fmt(lengthOf(edges[editing]))} onClose={closeEditor}>
       <form className="modal-body" onSubmit={e=>{e.preventDefault();apply()}}>
-        <div className="rf-value"><input autoFocus aria-label="Length" inputMode="none" placeholder="0" value={value} onChange={e=>enter(e.target.value)}/>
-          {Object.keys(units).map(u=><button type="button" key={u} aria-pressed={u===unit} onClick={()=>{setUnit(u as keyof typeof units);enter('')}}>{u}</button>)}</div>
-        <div className="rf-pad">{'789456123.0⌫'.split('').map(c=><button type="button" key={c} onClick={()=>{warn('');enter(c==='⌫'?value.slice(0,-1):value+c)}}>{c}</button>)}</div>
-        {error&&<p role="alert">{error}</p>}
-        <div className="rf-value"><button type="button" aria-label="Delete edge" onClick={()=>commit(edges.filter((_,i)=>i!==index))}><Trash2 size={18}/></button>
-          {edges[index].locked&&<button type="button" onClick={()=>commit(edges.map((e,i)=>i===index?{...e,locked:false}:e))}>Unlock</button>}
+        <div className="rf-value"><input autoFocus aria-label="Length" inputMode="none" placeholder="0" value={entry} onChange={e=>{setEntry(e.target.value);setEntryError('')}}/>
+          {Object.keys(units).map(u=><button type="button" key={u} aria-pressed={u===unit} onClick={()=>{setUnit(u as Unit);setEntry('');setEntryError('')}}>{u}</button>)}</div>
+        <div className="rf-pad">{'789456123.0⌫'.split('').map(c=><button type="button" key={c} onClick={()=>{setEntryError('');setEntry(c==='⌫'?entry.slice(0,-1):entry+c)}}>{c}</button>)}</div>
+        {entryError&&<p role="alert">{entryError}</p>}
+        <div className="rf-value"><button type="button" aria-label="Delete edge" onClick={()=>commit(edges.filter((_,i)=>i!==editing))}><Trash2 size={18}/></button>
+          {edges[editing].locked&&<button type="button" onClick={()=>commit(edges.map((e,i)=>i===editing?{...e,locked:false}:e))}>Unlock</button>}
+          {blockers.length>0&&<button type="button" onClick={()=>apply(blockers)}>Unlock {blockers.length>1?'them':'it'} and apply</button>}
           <button className="primary-button" type="submit">Apply</button></div>
       </form>
     </Modal>}
-    {create&&<NewRoomModal initial={{...bounds(edges),name}} onCreate={onCreate} onClose={()=>room(false)}/>}
+    {creating&&room?.stats?.ready&&<NewRoomModal initial={{width:room.bounds.width,depth:room.bounds.depth,name}} onCreate={onCreate} onClose={()=>setCreating(false)}/>}
+    {dialogs.element}
   </div>
 }
