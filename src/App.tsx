@@ -491,7 +491,7 @@ export default function App() {
   const openRoom=(id:string)=>{setStudio(s=>({...s,activeRoomId:id}));setRoomsOpen(false);setHome(false);setView('2d')}
   const createNewRoom=(name:string,type:RoomType,dims:Project['room'],extra?:{doors:Door[];windows:WindowSpec[];furniture:Furniture[]})=>{
     const room=createRoom(name,type,dims)
-    if(extra){if(extra.doors.length||extra.windows.length){room.doors=extra.doors;room.windows=extra.windows}if(extra.furniture.length)room.layouts[0].furniture=extra.furniture}
+    if(extra){room.doors=extra.doors;room.windows=extra.windows;if(extra.furniture.length)room.layouts[0].furniture=extra.furniture}
     setStudio(s=>({...s,rooms:isNew?[room]:[...s.rooms,room],activeRoomId:room.id,updatedAt:Date.now()}))
     setIsNew(false);setHome(false);setRoomsOpen(false);setView('2d');setNotice(`Created “${name}”. Your other rooms are unchanged.`);return null
   }

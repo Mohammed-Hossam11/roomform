@@ -129,3 +129,16 @@
 @media(max-height:700px){.rf-kp-grid button{min-height:44px;font-size:20px}.rf-kp-actions .rf-apply{min-height:46px}.rf-kp-value{font-size:24px}}
 .rf-tool{flex:none}
 @media(max-width:400px){.rf-palette{flex-wrap:wrap;justify-content:center;width:calc(100% - 16px);overflow:visible}.rf-tool{width:calc(25% - 3px)}.rf-more{grid-template-columns:repeat(4,1fr);width:calc(100vw - 16px);right:-4px}.rf-zoom{bottom:150px}.rf-status{display:none}}
+.rf-ctx{overflow:visible;flex-wrap:nowrap}
+.rf-ctx .rf-menu{right:0}
+@media(max-width:700px){.rf-ctx{flex-wrap:wrap;justify-content:center}}
+
+.rf-narrow-only{display:none}
+.rf-role{display:flex;align-items:center;gap:8px;padding:8px 12px;color:#9DAFC4}
+.rf-role select{flex:1;min-height:40px;background:#101F31;color:#EDF6FF;border:1px solid #2a4560;border-radius:8px;padding:0 8px}
+@media(max-width:700px){
+  .rf-wide-only{display:none!important}
+  .rf-narrow-only{display:flex}
+  .rf-ctx{flex-wrap:nowrap!important;justify-content:center;padding:6px;gap:4px}
+}
+@media(max-width:400px){.rf-ctx .rf-lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}.rf-ctx .rf-seg button{min-width:44px;justify-content:center}}

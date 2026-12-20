@@ -558,10 +558,10 @@ button.catalog-group small{margin-left:auto}
 .room-dims-grid .number-field small{display:none}
 .room-dims-grid .number-field input{padding:0 8px;text-align:center;font-variant-numeric:tabular-nums;text-overflow:clip}
 .canvas-header-actions>button.open-draft{display:inline-flex;align-items:center;min-height:40px;color:#216448;background:#e6f3ec;padding:0 12px;border-radius:10px}
-/* Header crumbs: keep room name, size and design name from painting over each other when the bar is tight */
+/* Header crumbs: truncate with ellipsis, never hide, so the room size and design switcher stay reachable */
 .crumbs{container-type:inline-size}
 .crumb svg,.crumb small{flex:none}
-.crumb strong{flex:0 1 auto}
+.crumb strong{flex:0 1 auto;min-width:0}
 .crumb:not(.crumb-design){min-width:96px}
-@container (max-width:470px){.crumb small{display:none}}
-@container (max-width:330px){.crumb-design{display:none}.crumb-sep:last-of-type{display:none}}
+.crumb-design{min-width:64px}
+@container (max-width:520px){.crumb small{display:none}}

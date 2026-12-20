@@ -292,7 +292,7 @@ export function docToSvg(doc: Doc, o: ExportOptions): { svg: string; width: numb
         dimAfter.push(() => {
           for (let i = 0; i < segs; i++) {
             const a = e.pts[i], b = e.pts[(i + 1) % e.pts.length], conf = !!e.me[i]
-            if (len(sub(b, a)) < 1 || !allow(conf)) continue
+            if (len(sub(b, a)) < (conf ? 1 : 8) || !allow(conf)) continue
             dimension(a, b, outwardOf(e.pts, a, b), label(len(sub(b, a)), e.me[i]), conf)
           }
         })

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Undo2, Redo2, Download, Home, MoreHorizontal, Maximize2, Minimize2, MousePointer2, Slash, Spline, RectangleHorizontal, Circle as CircleIcon, Ruler, Hand, DoorOpen, Type, Pencil, Eraser, Scissors, Copy, Trash2, Lock, Unlock, RotateCw, FlipHorizontal2, Plus, Minus, ScanLine, Group, ChevronLeft, ChevronRight, Check, SquareDashed, MoveDiagonal, Move, ListChecks, List as ListIcon } from 'lucide-react'
+import { ArrowLeft, Undo2, Redo2, Download, Home, MoreHorizontal, Maximize2, Minimize2, MousePointer2, Slash, Spline, RectangleHorizontal, Circle as CircleIcon, Ruler, Hand, DoorOpen, Type, Pencil, Eraser, Scissors, Copy, Trash2, RotateCw, Plus, Minus, ScanLine, ChevronLeft, ChevronRight, Check, SquareDashed, MoveDiagonal, Move, ListChecks, List as ListIcon } from 'lucide-react'
 import { Modal, Toast, useDialogs } from './ui'
 import { NewRoomModal } from './Rooms'
 import type { Door, Furniture, Project, RoomType, WindowSpec } from './model'
@@ -34,7 +34,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
   const [multi, setMulti] = useState(false), [resizeMode, setResizeMode] = useState(false)
   const [session, setSession] = useState<Session | null>(null), [kpError, setKpError] = useState('')
   const [panel, setPanel] = useState<'' | 'settings' | 'summary' | 'history' | 'types' | 'wardrobe' | 'export'>('')
-  const [menu, setMenu] = useState(false), [more, setMore] = useState(false), [polyOpen, setPolyOpen] = useState(false)
+  const [menu, setMenu] = useState(false), [ctxMore, setCtxMore] = useState(false), [more, setMore] = useState(false), [polyOpen, setPolyOpen] = useState(false)
   const [guided, setGuided] = useState<{ keys: string[]; i: number } | null>(null)
   const [notice, setNotice] = useState<{ text: string; tone: 'info' | 'error' } | null>(null)
   const [creating, setCreating] = useState<ReturnType<typeof planRoom> | null>(null), [roomModal, setRoomModal] = useState(false)
@@ -84,6 +84,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
     if (!session) return
     const r = session.apply(mm, u)
     if (!r.ok) { setKpError(r.message); return }
+    setPrefill(null)
     const d: Doc = { ...r.doc, history: [...(r.doc.history ?? []).slice(-49), { label: session.title, entity: '', mm, unit: u, at: Date.now() }] }
     commit(d, r.note ?? `${session.title}: ${formatMm(mm, u)} ${u} confirmed`)
     const g = session.guided && guided
@@ -242,23 +243,28 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
       {polyOpen && <div className="rf-poly"><button type="button" className="rf-soft" onClick={() => window.dispatchEvent(new CustomEvent('draft-poly', { detail: 'undo' }))}>Undo point</button><button type="button" className="rf-soft" onClick={() => window.dispatchEvent(new CustomEvent('draft-poly', { detail: 'finish' }))}>Finish line</button><button type="button" className="rf-apply" onClick={() => window.dispatchEvent(new CustomEvent('draft-poly', { detail: 'close' }))}>Close shape</button></div>}
 
       {ents.length > 0 && tool === 'select' && !session && <div className="rf-ctx" role="toolbar" aria-label="Selected object">
-        <button type="button" className="rf-chip" onClick={() => void renameSel()} title="Rename">{ents.length > 1 ? `${ents.length} selected` : one!.name}</button>
-        {one && <select className="rf-pick" aria-label="Role" value={one.role} disabled={one.kind === 'door' || one.kind === 'window'} onChange={e => commit({ ...doc, updated: Date.now(), entities: doc.entities.map(x => x.id === one.id ? { ...x, role: e.target.value as Role } : x) })}>{ROLES.map(r => <option key={r} value={r}>{r === 'room' ? 'Room boundary' : r[0].toUpperCase() + r.slice(1)}</option>)}</select>}
-        <div className="rf-seg" role="radiogroup" aria-label="Edit mode"><button type="button" role="radio" aria-checked={!resizeMode} className={!resizeMode ? 'on' : ''} onClick={() => setResizeMode(false)}><Move /> Move</button><button type="button" role="radio" aria-checked={resizeMode} className={resizeMode ? 'on' : ''} onClick={() => setResizeMode(true)}><MoveDiagonal /> Resize</button></div>
-        <button type="button" className={`rf-icon ${multi ? 'on' : ''}`} aria-pressed={multi} aria-label="Select several" title="Select several" onClick={() => setMulti(m => !m)}><Plus /></button>
+        <button type="button" className="rf-chip rf-wide-only" onClick={() => void renameSel()} title="Rename">{ents.length > 1 ? `${ents.length} selected` : one!.name}</button>
+        {one && <select className="rf-pick rf-wide-only" aria-label="Role" value={one.role} disabled={one.kind === 'door' || one.kind === 'window'} onChange={e => commit({ ...doc, updated: Date.now(), entities: doc.entities.map(x => x.id === one.id ? { ...x, role: e.target.value as Role } : x) })}>{ROLES.map(r => <option key={r} value={r}>{r === 'room' ? 'Room boundary' : r[0].toUpperCase() + r.slice(1)}</option>)}</select>}
+        <div className="rf-seg" role="radiogroup" aria-label="Edit mode"><button type="button" role="radio" aria-checked={!resizeMode} className={!resizeMode ? 'on' : ''} onClick={() => setResizeMode(false)}><Move /> <span className="rf-lbl">Move</span></button><button type="button" role="radio" aria-checked={resizeMode} className={resizeMode ? 'on' : ''} onClick={() => setResizeMode(true)}><MoveDiagonal /> <span className="rf-lbl">Resize</span></button></div>
         <button type="button" className="rf-icon" aria-label="Rotate 90°" title="Rotate 90°" disabled={lockedSel || !one} onClick={() => one && run(rotateEntity(doc, one.id, 90))}><RotateCw /></button>
-        <button type="button" className="rf-icon" aria-label="Rotate exact angle" title="Rotate exact angle" disabled={lockedSel || !one} onClick={() => void rotateExact()}><ScanLine /></button>
-        <button type="button" className="rf-icon" aria-label="Mirror" title="Mirror" disabled={lockedSel || !one} onClick={() => one && run(mirrorEntity(doc, one.id, 'h'))}><FlipHorizontal2 /></button>
         <button type="button" className="rf-icon" aria-label="Duplicate" title="Duplicate" onClick={dup}><Copy /></button>
-        <button type="button" className="rf-icon" aria-label={lockedSel ? 'Unlock' : 'Lock'} title={lockedSel ? 'Unlock' : 'Lock'} onClick={() => commit(setLocked(doc, selection, !lockedSel))}>{lockedSel ? <Unlock /> : <Lock />}</button>
-        {ents.length > 1 && <button type="button" className="rf-icon" aria-label="Group" title="Group / ungroup" onClick={() => commit(groupEntities(doc, selection, !ents.every(e => e.group)))}><Group /></button>}
-        {one?.kind === 'rect' && <button type="button" className="rf-soft" onClick={() => run(convertToPoly(doc, one.id))}>Edit outline</button>}
-        {one?.kind === 'rect' && one.role !== 'room' && <button type="button" className="rf-soft" onClick={() => run(addCutout(doc, one.id, 'rect'))}>+ Cutout</button>}
-        {one?.kind === 'rect' && one.role !== 'room' && <button type="button" className="rf-soft" onClick={() => run(addCutout(doc, one.id, 'circle'))}>+ Round cutout</button>}
-        {one && (one.kind === 'door' || one.kind === 'window') && <button type="button" className="rf-soft" onClick={() => commit({ ...doc, entities: doc.entities.map(x => x.id === one.id && (x.kind === 'door' || x.kind === 'window') ? { ...x, swing: x.swing === 'in' ? 'out' : 'in' } : x) })}>Flip swing</button>}
-        {one?.kind === 'door' && <button type="button" className="rf-soft" onClick={() => commit({ ...doc, entities: doc.entities.map(x => x.id === one.id && x.kind === 'door' ? { ...x, hinge: x.hinge === 'start' ? 'end' : 'start' } : x) })}>Hinge side</button>}
-        {one?.kind === 'wardrobe' && <button type="button" className="rf-soft" onClick={() => setPanel('wardrobe')}>Views</button>}
         <button type="button" className="rf-icon danger" aria-label="Delete" title="Delete" onClick={() => void removeSel()}><Trash2 /></button>
+        <div className="rf-menu-wrap"><button type="button" className="rf-icon" aria-label="More actions" aria-expanded={ctxMore} onClick={() => setCtxMore(m => !m)}><MoreHorizontal /></button>
+          {ctxMore && <div className="rf-menu" role="menu" onClick={() => setCtxMore(false)}>
+            <button role="menuitem" className="rf-narrow-only" onClick={() => void renameSel()}>Rename “{one?.name ?? 'selection'}”</button>
+            {one && <label className="rf-narrow-only rf-role" onClick={e => e.stopPropagation()}>Role <select aria-label="Role (menu)" value={one.role} disabled={one.kind === 'door' || one.kind === 'window'} onChange={e => commit({ ...doc, updated: Date.now(), entities: doc.entities.map(x => x.id === one.id ? { ...x, role: e.target.value as Role } : x) })}>{ROLES.map(r => <option key={r} value={r}>{r === 'room' ? 'Room boundary' : r[0].toUpperCase() + r.slice(1)}</option>)}</select></label>}
+            <button role="menuitem" aria-pressed={multi} onClick={() => setMulti(m => !m)}>{multi ? 'Stop selecting several' : 'Select several'}</button>
+            <button role="menuitem" disabled={lockedSel || !one} onClick={() => void rotateExact()}>Rotate by exact angle…</button>
+            <button role="menuitem" disabled={lockedSel || !one} onClick={() => one && run(mirrorEntity(doc, one.id, 'h'))}>Mirror (left–right)</button>
+            <button role="menuitem" onClick={() => commit(setLocked(doc, selection, !lockedSel))}>{lockedSel ? 'Unlock' : 'Lock'}</button>
+            {ents.length > 1 && <button role="menuitem" onClick={() => commit(groupEntities(doc, selection, !ents.every(e => e.group)))}>{ents.every(e => e.group) ? 'Ungroup' : 'Group'}</button>}
+            {one?.kind === 'rect' && <button role="menuitem" onClick={() => run(convertToPoly(doc, one.id))}>Edit outline (convert to polyline)</button>}
+            {one?.kind === 'rect' && one.role !== 'room' && <button role="menuitem" onClick={() => run(addCutout(doc, one.id, 'rect'))}>Add rectangular cutout</button>}
+            {one?.kind === 'rect' && one.role !== 'room' && <button role="menuitem" onClick={() => run(addCutout(doc, one.id, 'circle'))}>Add round cutout</button>}
+            {one && (one.kind === 'door' || one.kind === 'window') && <button role="menuitem" onClick={() => commit({ ...doc, entities: doc.entities.map(x => x.id === one.id && (x.kind === 'door' || x.kind === 'window') ? { ...x, swing: x.swing === 'in' ? 'out' : 'in' } : x) })}>Flip swing</button>}
+            {one?.kind === 'door' && <button role="menuitem" onClick={() => commit({ ...doc, entities: doc.entities.map(x => x.id === one.id && x.kind === 'door' ? { ...x, hinge: x.hinge === 'start' ? 'end' : 'start' } : x) })}>Hinge on the other side</button>}
+            {one?.kind === 'wardrobe' && <button role="menuitem" onClick={() => setPanel('wardrobe')}>Wardrobe views</button>}
+          </div>}</div>
       </div>}
 
       {guided && <div className="rf-guided" role="status">
@@ -272,7 +278,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
 
       {session && <Keypad key={session.title + (prefill?.n ?? 0)} title={session.title} subtitle={session.subtitle} status={session.status} currentMm={session.currentMm} unit={unit} onUnit={u => setPrefs({ ...prefs, unit: u })}
         anchor={session.anchor} bounds={apiSize} error={kpError} onClearError={() => setKpError('')} initial={prefill?.text}
-        canNext={!!session.guided} onApply={applyKeypad} onCancel={() => { setSession(null); setKpError('') }}
+        canNext={!!session.guided} onApply={applyKeypad} onCancel={() => { setSession(null); setKpError(''); setPrefill(null) }}
         onUnlockApply={session.unlock ? { label: session.unlock.label, run: (mm, u) => { const r = session.unlock!.run(mm, u); if (!r.ok) setKpError(r.message); else { commit(r.doc, r.note); setSession(null) } } } : null} />}
 
       {panel === 'settings' && <Settings prefs={prefs} set={setPrefs} doc={doc} setType={t => commit({ ...doc, type: t })} onClose={() => setPanel('')} />}
