@@ -557,3 +557,4 @@ button.catalog-group small{margin-left:auto}
 .room-dims-grid .number-field>div{padding-right:0}
 .room-dims-grid .number-field small{display:none}
 .room-dims-grid .number-field input{padding:0 8px;text-align:center;font-variant-numeric:tabular-nums;text-overflow:clip}
+.canvas-header-actions>button.open-draft{display:inline-flex;align-items:center;min-height:40px;color:#216448;background:#e6f3ec;padding:0 12px;border-radius:10px}

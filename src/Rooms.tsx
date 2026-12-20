@@ -55,12 +55,12 @@ export function RoomsPanel({ rooms, activeId, onOpen, onRename, onDuplicate, onD
   </div>
 }
 
-export function NewRoomModal({ onCreate, onClose, onTemplate, templateExists }: { onCreate: (name: string, type: RoomType, dims: Project['room']) => string | null; onClose: () => void; onTemplate?: () => void; templateExists?: boolean }) {
-  const [type, setType] = useState<RoomType>('garden')
-  const [unit, setUnit] = useState<Unit>('m')
+export function NewRoomModal({ initial, onCreate, onClose, onTemplate, templateExists }: { initial?: {width:number;depth:number;name:string}; onCreate: (name: string, type: RoomType, dims: Project['room']) => string | null; onClose: () => void; onTemplate?: () => void; templateExists?: boolean }) {
+  const [type, setType] = useState<RoomType>(initial?'custom':'garden')
+  const [unit, setUnit] = useState<Unit>(initial?'cm':'m')
   const preset = roomTypes[type]
-  const [name, setName] = useState('Garden Room')
-  const [dims, setDims] = useState({ width: String(fromCm(preset.width, 'm')), depth: String(fromCm(preset.depth, 'm')), ceiling: String(fromCm(preset.ceiling, 'm')) })
+  const [name, setName] = useState(initial?.name??'Garden Room')
+  const [dims, setDims] = useState(initial?{width:String(initial.width),depth:String(initial.depth),ceiling:String(preset.ceiling)}:{ width: String(fromCm(preset.width, 'm')), depth: String(fromCm(preset.depth, 'm')), ceiling: String(fromCm(preset.ceiling, 'm')) })
   const [error, setError] = useState('')
   const pickType = (t: RoomType) => {
     const p = roomTypes[t]; setType(t)
