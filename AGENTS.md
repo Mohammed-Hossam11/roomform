@@ -76,7 +76,11 @@ Pushing to `main` deploys https://mohammed-hossam11.github.io/roomform/ via
 
 ## RoomForm Draft (keep in sync with CLAUDE.md "Key files")
 
-`Draft.tsx` + `draftGeometry.ts` + `draft.css` (RoomForm Draft: measured sketches from laser readings,
-stored under `roomform-drafts-v1`, never `roomform-studio`; pointer events only, a Pencil makes touches
-pan/zoom, palm touches are ignored while the pen is down; `shapesOf`/`roomOf` pick the room out of a sketch
-that also holds furniture; geometry is cm, rooms are created only from a confirmed rectangle).
+`Draft.tsx` (shell) + `draft/` + `draft.css` (RoomForm Draft v2, a parametric CAD sketcher for laser readings:
+documents live in `roomform-drafts-v2` (v1 `roomform-drafts-v1` is read once for migration and never written),
+never in `roomform-studio`. `draft/model.ts` = entities in cm + confirmed values as integer mm (`parseMm`/`formatMm`),
+`ops.ts` = pure edits (setMeasurement, setDim moves only the non-fixed object, openings, cutouts, rectilinear `slideEdge`),
+`edit.ts` = split/offset/fillet/chamfer/join/convert, `geom.ts` = snapping/hit-testing, `Canvas.tsx` = pointer/Pencil
+gestures, `Keypad.tsx` = floating dark keypad, `dimsLayout.ts` = dimension labels, `exporter.ts`/`ExportPanel.tsx` =
+SVG/PNG/PDF-print/DXF/JSON, `convert.ts` = Create Room (rectangles only; irregular rooms stay in Draft, never approximated),
+`WardrobeViews.tsx`. Never touch `wardrobe.ts` from Draft; pointer events only; palm touches ignored while the pen is down).
