@@ -165,6 +165,54 @@ function rebuildPoly(p: Poly, edges: Edge[]): Poly {
   const pts = p.pts.map((_, i) => i < edges.length ? edges[i].a : edges[edges.length - 1].b)
   return { ...p, pts: pts.map(tidyPt) }
 }
+
+/* ---------- rectilinear outlines: slide the side that moves, never skew the shape ---------- */
+const axisAligned = (p: Point, q: Point) => Math.abs(p.x - q.x) < 1e-6 || Math.abs(p.y - q.y) < 1e-6
+export const isRectilinear = (p: Poly) => p.closed && p.pts.length >= 4 && p.pts.every((a, i) => axisAligned(a, p.pts[(i + 1) % p.pts.length]))
+/**
+ * Change edge `index` of a closed rectilinear outline to `cm`. A run of consecutive vertices slides along the edge's direction until it
+ * reaches an edge parallel to it; that edge absorbs the change. Either end of the edge can be the one that moves; the choice that leaves
+ * confirmed edges alone wins. Returns the new points, or the confirmed edges that stand in the way.
+ */
+export function slideEdge(p: Poly, index: number, cm: number, unlock = false): { pts: Point[]; changed: number[] } | { blocked: number[] } | null {
+  const n = p.pts.length, a = p.pts[index], b = p.pts[(index + 1) % n]
+  const len = Math.hypot(b.x - a.x, b.y - a.y); if (len < 1e-9) return null
+  const d = { x: (b.x - a.x) / len, y: (b.y - a.y) / len }, delta = cm - len
+  if (Math.abs(delta) < 1e-6) return { pts: p.pts, changed: [] }
+  const parallel = (i: number) => Math.abs((p.pts[(i + 1) % n].x - p.pts[i].x) * d.y - (p.pts[(i + 1) % n].y - p.pts[i].y) * d.x) < 1e-6
+  const attempts: { set: number[]; boundary: number; sign: number }[] = []
+  { // forward: b, b+1, ... until the edge leaving the run is parallel
+    const set = [(index + 1) % n]
+    for (let k = 1; k < n - 1; k++) { const last = set[set.length - 1]; if (parallel(last)) { attempts.push({ set: [...set], boundary: last, sign: 1 }); break } set.push((last + 1) % n) }
+  }
+  { // backward: a, a-1, ... until the edge entering the run is parallel
+    const set = [index]
+    for (let k = 1; k < n - 1; k++) { const first = set[set.length - 1], before = (first - 1 + n) % n; if (parallel(before)) { attempts.push({ set: [...set], boundary: before, sign: -1 }); break } set.push(before) }
+  }
+  const blocked: number[] = []
+  for (const at of attempts) {
+    if (p.me[at.boundary] && !unlock) { blocked.push(at.boundary); continue }
+    const pts = p.pts.map((q, i) => at.set.includes(i) ? { x: q.x + d.x * delta * at.sign, y: q.y + d.y * delta * at.sign } : q).map(tidyPt)
+    const q0 = p.pts[at.boundary], q1 = p.pts[(at.boundary + 1) % n], r0 = pts[at.boundary], r1 = pts[(at.boundary + 1) % n]
+    const keeps = (r1.x - r0.x) * (q1.x - q0.x) + (r1.y - r0.y) * (q1.y - q0.y) > 1e-9 && Math.hypot(r1.x - r0.x, r1.y - r0.y) >= 1
+    if (!keeps || !isSimplePolygonLocal(pts)) continue
+    return { pts, changed: [at.boundary] }
+  }
+  return blocked.length ? { blocked } : null
+}
+const isSimplePolygonLocal = (pts: Point[]) => {
+  const n = pts.length
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    if (j === i + 1 || (i === 0 && j === n - 1)) continue
+    const a = pts[i], b = pts[(i + 1) % n], c = pts[j], d = pts[(j + 1) % n]
+    const o = (p: Point, q: Point, r: Point) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+    const o1 = o(a, b, c), o2 = o(a, b, d), o3 = o(c, d, a), o4 = o(c, d, b)
+    if (o1 * o2 < 0 && o3 * o4 < 0) return false
+    const on = (p: Point, q: Point, r: Point) => Math.abs(o(p, q, r)) < 1e-9 && Math.min(p.x, q.x) - 1e-9 <= r.x && r.x <= Math.max(p.x, q.x) + 1e-9 && Math.min(p.y, q.y) - 1e-9 <= r.y && r.y <= Math.max(p.y, q.y) + 1e-9
+    if (on(a, b, c) || on(a, b, d) || on(c, d, a) || on(c, d, b)) return false
+  }
+  return true
+}
 export function setMeasurement(doc: Doc, t: Target, mm: number, o: { unlock?: boolean; unit?: Meas['unit'] } = {}): Result {
   const cm = mmToCm(mm), m = meas(mm, o.unit ?? 'cm')
   if (!(mm >= 1) || mm > 1_000_000) return fail('Enter a length from 1 mm to 1 km.')
@@ -195,6 +243,17 @@ export function setMeasurement(doc: Doc, t: Target, mm: number, o: { unlock?: bo
     }
     case 'polyEdge': {
       if (e.kind !== 'poly') return fail('Not an outline.')
+      if (isRectilinear(e)) {
+        const sl = slideEdge(e, t.index, tidy(cm), o.unlock)
+        if (!sl) return fail('That length would collapse or cross the shape.', [e.id])
+        if ('blocked' in sl) {
+          const lens = sl.blocked.map(i => { const q = e.pts[i], r = e.pts[(i + 1) % e.pts.length]; return `${tidy(Math.hypot(r.x - q.x, r.y - q.y))} cm` })
+          return fail(`Changing this wall would also change the confirmed ${lens.join(' and ')} wall of ${e.name}. Unlock it to continue.`, [e.id], { entity: e.id, edges: sl.blocked })
+        }
+        const p3: Poly = { ...e, pts: sl.pts, me: e.me.map((x, i) => i === t.index ? m : sl.changed.includes(i) ? null : x) }
+        const next = replace(doc, p3)
+        return hostedFail(next) ?? ok(next)
+      }
       const edges = edgesOf(e, t.index)
       const free = o.unlock ? edges.map((x, i) => i === t.index ? x : { ...x, locked: false }) : edges
       const list = resize(free, t.index, tidy(cm))

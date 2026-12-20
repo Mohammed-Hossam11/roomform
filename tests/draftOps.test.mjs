@@ -96,3 +96,23 @@ test('v1 sketches migrate with confirmations preserved and no data loss',()=>{
  assert.equal(l.entities.length,1);assert.equal(l.entities[0].kind,'poly');assert.equal(l.entities[0].closed,true);assert.equal(areaOf(l.entities[0]),210000);assert.equal(l.entities[0].role,'room')
  assert.equal(e.entities.length,0)
 })
+
+test('TEST 3b: typing every wall of an L room keeps it a clean L (21 m2 / 20 m), confirmed walls never change silently',()=>{
+ const l=newPoly([{x:0,y:0},{x:300,y:0},{x:300,y:125},{x:200,y:125},{x:200,y:200},{x:0,y:200}],true,'room','L')
+ let doc={...newDoc('x'),entities:[l]}
+ for(const [i,v] of [[0,'600'],[1,'250'],[2,'200'],[3,'150'],[4,'400']]){doc=must(setMeasurement(doc,{kind:'polyEdge',id:l.id,index:i},mm(v,'cm')))}
+ const p=doc.entities[0]
+ assert.equal(areaOf(p),210000);assert.equal(perimeterOf(p),2000);assert.equal(p.me.filter(Boolean).length,5)
+ const lens=p.pts.map((a,i)=>{const b=p.pts[(i+1)%6];return Math.hypot(b.x-a.x,b.y-a.y)});assert.deepEqual(lens,[600,250,200,150,400,400])
+ // every wall is axis-aligned still
+ assert.ok(p.pts.every((a,i)=>{const b=p.pts[(i+1)%6];return a.x===b.x||a.y===b.y}))
+ // changing a confirmed wall that would drag another confirmed wall along is refused with the walls named
+ const r=setMeasurement(doc,{kind:'polyEdge',id:l.id,index:0},mm('700','cm'));assert.equal(r.ok,false);assert.match(r.message,/confirmed/)
+ // unlocking applies it explicitly
+ const u=must(setMeasurement(doc,{kind:'polyEdge',id:l.id,index:0},mm('700','cm'),{unlock:true}));assert.equal(u.entities[0].me[0].mm,7000)
+})
+test('rectangles drawn as outlines keep opposite walls equal',()=>{
+ const r=newPoly([{x:0,y:0},{x:520,y:0},{x:520,y:320},{x:0,y:320}],true,'room','R')
+ let doc={...newDoc('x'),entities:[r]};doc=must(setMeasurement(doc,{kind:'polyEdge',id:r.id,index:0},mm('500','cm')))
+ assert.equal(areaOf(doc.entities[0]),160000);const bad=setMeasurement(doc,{kind:'polyEdge',id:r.id,index:2},mm('480','cm'));assert.equal(bad.ok,false)
+})

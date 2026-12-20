@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Undo2, Redo2, Download, Home, MoreHorizontal, Maximize2, Minimize2, MousePointer2, Slash, Spline, RectangleHorizontal, Circle as CircleIcon, Ruler, Hand, DoorOpen, Type, Pencil, Eraser, Scissors, Copy, Trash2, Lock, Unlock, RotateCw, FlipHorizontal2, Plus, Minus, ScanLine, Group, ChevronLeft, ChevronRight, Check, SquareDashed, MoveDiagonal, Move, ListChecks } from 'lucide-react'
+import { ArrowLeft, Undo2, Redo2, Download, Home, MoreHorizontal, Maximize2, Minimize2, MousePointer2, Slash, Spline, RectangleHorizontal, Circle as CircleIcon, Ruler, Hand, DoorOpen, Type, Pencil, Eraser, Scissors, Copy, Trash2, Lock, Unlock, RotateCw, FlipHorizontal2, Plus, Minus, ScanLine, Group, ChevronLeft, ChevronRight, Check, SquareDashed, MoveDiagonal, Move, ListChecks, List as ListIcon } from 'lucide-react'
 import { Modal, Toast, useDialogs } from './ui'
 import { NewRoomModal } from './Rooms'
 import type { Door, Furniture, Project, RoomType, WindowSpec } from './model'
@@ -74,7 +74,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
       subtitle: m.status === 'confirmed' ? `Confirmed ${formatMm(m.mm ?? cmToMm(m.cm), unit)} ${unit}` : m.status === 'derived' ? 'Calculated from other measurements' : `Estimated ${formatMm(cmToMm(m.cm), unit)} ${unit}. Enter the measured value.`,
       apply: (mm: number, u: Unit) => exec(mm, u), unlock: t.kind === 'polyEdge' ? { label: 'Unlock confirmed edges and apply', run: (mm: number, u: Unit) => exec(mm, u, true) } : undefined,
     })
-    if (it) api.current?.reveal({ x: (it.a.x + it.b.x) / 2, y: (it.a.y + it.b.y) / 2 })
+    if (it) { const c = { x: (it.a.x + it.b.x) / 2, y: (it.a.y + it.b.y) / 2 }; setTimeout(() => { const k = document.querySelector('.rf-keypad'); if (!k) return; const r = k.getBoundingClientRect(); if (k.classList.contains('sheet')) api.current?.reveal(c, r.height); else { const w = api.current?.size().w ?? 0; if (r.left > w / 2) api.current?.reveal(c, 0, w - r.left + 4); else api.current?.reveal(c) } }, 60) }
   }
   function run(r: Result, label?: string): boolean {
     if (!r.ok) { setKpError(r.message); say(r.message, 'error'); return false }
@@ -195,7 +195,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
     <header className="rf-head">
       <button type="button" className="rf-icon" aria-label="Back to RoomForm" onClick={onBack}><ArrowLeft /></button>
       <input className="rf-name" aria-label="Sketch name" maxLength={55} value={doc.name} onChange={e => replace({ ...doc, name: e.target.value })} />
-      <select className="rf-pick rf-sketches hide-s" title="Switch sketch" aria-label="Saved sketches" value={active} onChange={e => switchTo(+e.target.value)}>{docs.map((d, i) => <option key={d.id} value={i}>{d.name}</option>)}</select>
+      <span className="rf-sel-wrap hide-s"><ListIcon /><select title="Switch sketch" aria-label="Saved sketches" value={active} onChange={e => switchTo(+e.target.value)}>{docs.map((d, i) => <option key={d.id} value={i}>{d.name}</option>)}</select></span>
       <button type="button" className="rf-icon" aria-label="Undo" disabled={!past.length} onClick={undo}><Undo2 /></button>
       <button type="button" className="rf-icon" aria-label="Redo" disabled={!future.length} onClick={redo}><Redo2 /></button>
       <div className="rf-seg hide-s" role="radiogroup" aria-label="Units">{(['mm', 'cm', 'm'] as Unit[]).map(u => <button type="button" role="radio" aria-checked={u === unit} className={u === unit ? 'on' : ''} key={u} onClick={() => setPrefs({ ...prefs, unit: u })}>{u}</button>)}</div>

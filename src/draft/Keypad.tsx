@@ -20,11 +20,10 @@ export default function Keypad(p: KeypadProps) {
   const W = 292, H = 430
   const place = () => {
     if (pos) return { left: Math.max(4, Math.min(p.bounds.w - W - 4, pos.x)), top: Math.max(4, Math.min(p.bounds.h - 200, pos.y)) }
+    // docked to the screen edge away from the edited label, so the selected edge stays visible
     const a = p.anchor ?? { x: p.bounds.w / 2, y: p.bounds.h / 2 }
-    let left = a.x + 34, top = a.y - H / 2
-    if (left + W > p.bounds.w - 6) left = a.x - W - 34
-    if (left < 6) left = Math.max(6, (p.bounds.w - W) / 2)
-    return { left, top: Math.max(6, Math.min(p.bounds.h - Math.min(H, p.bounds.h - 12) - 6, top)) }
+    const left = a.x > p.bounds.w - W - 90 ? 84 : p.bounds.w - W - 12
+    return { left: Math.max(6, left), top: Math.max(6, Math.min(70, p.bounds.h - Math.min(H, p.bounds.h - 12) - 6)) }
   }
   const type = (c: string) => {
     p.onClearError()

@@ -52,8 +52,10 @@ function DimLine({ d, fs, onEdit }: { d: D; fs: number; onEdit: Props['onEdit'] 
   )
 }
 
-const line = (x1: number, y1: number, x2: number, y2: number, extra: Record<string, unknown> = {}) =>
-  <line x1={x1} y1={y1} x2={x2} y2={y2} {...extra} />
+const line = (x1: number, y1: number, x2: number, y2: number, extra: Record<string, unknown> = {}) => {
+  const { key, ...rest } = extra as { key?: string }
+  return <line key={key} x1={x1} y1={y1} x2={x2} y2={y2} {...rest} />
+}
 
 function View({ title, vb, children }: { title: string; vb: [number, number, number, number]; children: React.ReactNode }) {
   return (

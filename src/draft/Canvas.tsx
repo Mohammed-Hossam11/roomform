@@ -7,7 +7,7 @@ import Shapes from './Shapes'
 import type { InputMode, Prefs } from './store'
 import { PICK_TOOLS, TOOL_HINT, type Tool } from './tools'
 
-export type CanvasApi = { fit(): void; fitSelection(): void; zoom(ratio: number): void; reveal(p: Point): void; toScreen(p: Point): Point; size(): { w: number; h: number } }
+export type CanvasApi = { fit(): void; fitSelection(): void; zoom(ratio: number): void; reveal(p: Point, bottomInset?: number, rightInset?: number): void; toScreen(p: Point): Point; size(): { w: number; h: number } }
 export type CanvasProps = {
   doc: Doc; selection: string[]; tool: Tool; prefs: Prefs; unit: Unit; multi: boolean; handles: boolean
   highlight: string | null; editingKey: string | null; polyOpen: boolean
@@ -67,18 +67,18 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     const e = el.current; if (!e || !e.clientWidth) return
     if (!pts.length) return setView({ x: e.clientWidth / 2 - 250, y: e.clientHeight / 2 - 160, z: Math.min(1, e.clientWidth / 560) })
     const x0 = Math.min(...pts.map(q => q.x)), x1 = Math.max(...pts.map(q => q.x)), y0 = Math.min(...pts.map(q => q.y)), y1 = Math.max(...pts.map(q => q.y))
-    const gx = e.clientWidth < 600 ? 90 : 190, gy = e.clientWidth < 600 ? 150 : 170
+    const gx = e.clientWidth < 600 ? 90 : 190, gy = e.clientWidth < 600 ? 190 : 230
     const z = clampZoom(Math.min((e.clientWidth - gx) / Math.max(1, x1 - x0), (e.clientHeight - gy) / Math.max(1, y1 - y0), 12))
-    setView({ z, x: e.clientWidth / 2 - (x0 + x1) / 2 * z, y: e.clientHeight / 2 - (y0 + y1) / 2 * z })
+    setView({ z, x: e.clientWidth / 2 - (x0 + x1) / 2 * z, y: e.clientHeight / 2 + 22 - (y0 + y1) / 2 * z })
   }
   const allPts = (d: Doc) => d.entities.flatMap(e => e.kind === 'door' || e.kind === 'window' ? [] : entityPoints(e))
   useImperativeHandle(ref, () => ({
     fit: () => { moved.current = false; fitPoints(allPts(docRef.current)) },
     fitSelection: () => { const ids = new Set(pRef.current.selection); const pts = docRef.current.entities.filter(e => ids.has(e.id)).flatMap(entityPoints); fitPoints(pts.length ? pts : allPts(docRef.current)) },
     zoom: (r: number) => { const e = el.current!; zoomAt(r, { x: e.clientWidth / 2, y: e.clientHeight / 2 }) },
-    reveal: (q: Point) => {
-      const e = el.current!, s = toScreen(q), m = 90
-      if (s.x < m || s.y < m + 40 || s.x > e.clientWidth - m || s.y > e.clientHeight - m) { const v = viewRef.current; setView({ ...v, x: v.x + e.clientWidth / 2 - s.x, y: v.y + e.clientHeight / 2 - s.y }) }
+    reveal: (q: Point, inset = 0, right = 0) => {
+      const e = el.current!, s = toScreen(q), m = 90, bottom = e.clientHeight - inset - 50, rmax = e.clientWidth - right - 60
+      if (s.x < m || s.y < m + 40 || s.x > rmax || s.y > bottom) { const v = viewRef.current; moved.current = true; setView({ ...v, x: v.x + (right ? (m + rmax) / 2 : e.clientWidth / 2) - s.x, y: v.y + (inset ? (m + 40 + bottom) / 2 - s.y : e.clientHeight / 2 - s.y) }) }
     },
     toScreen: (q: Point) => toScreen(q),
     size: () => ({ w: el.current?.clientWidth ?? 0, h: el.current?.clientHeight ?? 0 }),
@@ -169,7 +169,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   /* ---------- creating shapes ---------- */
   function add(e: Entity, what = 'Added') {
     const d = docRef.current
-    p.onCommit({ ...d, updated: Date.now(), entities: [...d.entities, e] }, `${what} ${e.name}`)
+    void what; p.onCommit({ ...d, updated: Date.now(), entities: [...d.entities, e] })
     p.onSelect([e.id])
   }
   function finishDraw(t: Tool, a: Point, b: Point) {
