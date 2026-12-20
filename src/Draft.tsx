@@ -1,416 +1,297 @@
-import {useEffect,useRef,useState,type ComponentProps,type PointerEvent} from 'react'
-import {ArrowLeft,Undo2,Redo2,Plus,Minus,Maximize,Printer,Trash2,Hand,RectangleHorizontal,Slash,MousePointer2,PencilLine} from 'lucide-react'
-import {Modal,useDialogs} from './ui'
-import {NewRoomModal} from './Rooms'
-import {ROOM_LIMITS} from './model'
-import {bounds,box,conflicts,distance,lengthOf,resize,shapesOf,roomOf,snap,type Edge,type Point,type Shape} from './draftGeometry'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Undo2, Redo2, Download, Home, MoreHorizontal, Maximize2, Minimize2, MousePointer2, Slash, Spline, RectangleHorizontal, Circle as CircleIcon, Ruler, Hand, DoorOpen, Type, Pencil, Eraser, Scissors, Copy, Trash2, Lock, Unlock, RotateCw, FlipHorizontal2, Plus, Minus, ScanLine, Group, ChevronLeft, ChevronRight, Check, SquareDashed, MoveDiagonal, Move, ListChecks } from 'lucide-react'
+import { Modal, Toast, useDialogs } from './ui'
+import { NewRoomModal } from './Rooms'
+import type { Door, Furniture, Project, RoomType, WindowSpec } from './model'
+import Canvas, { type CanvasApi } from './draft/Canvas'
+import Keypad from './draft/Keypad'
+import { Settings, Summary, History, TypePicker } from './draft/Panels'
+import WardrobeViews from './draft/WardrobeViews'
+import ExportPanel from './draft/ExportPanel'
+import { addCutout, addWardrobeAt, convertToPoly, groupEntities, joinLines, offsetEntity, presetFor, renameEntity, roundCorner, setLocked, splitEdge, toPoly } from './draft/edit'
+import { planRoom } from './draft/convert'
+import { dimItems } from './draft/dimsLayout'
+import { byId, cmToMm, formatMm, newDoc, PROJECT_TYPES, type Doc, type Point, type ProjectType, type Role, type Unit } from './draft/model'
+import { deleteEntities, duplicateEntities, measurables, mirrorEntity, rotateEntity, setMeasurement, type Measurable, type Result, type Target } from './draft/ops'
+import { loadDocs, loadPrefs, saveDocs, savePrefs, type Prefs } from './draft/store'
+import { PRIMARY, SECONDARY, TOOL_HINT, TOOL_LABEL, type Tool } from './draft/tools'
 import './draft.css'
 
-/* ---------- storage ---------- */
-const KEY='roomform-drafts-v1',PREFS='roomform-drafts-prefs'
-type Sheet={name:string;edges:Edge[]}
-const blank=(n:number):Sheet=>({name:'Sketch '+n,edges:[]})
-const num=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)
-const point=(p:any):Point|null=>num(p?.x)&&num(p?.y)?{x:p.x,y:p.y}:null
-function cleanEdge(e:any):Edge|null{
-  const a=point(e?.a),b=point(e?.b)
-  if(!a||!b||!(distance(a,b)>0))return null
-  const edge:Edge={a,b}
-  if(e.locked===true)edge.locked=true
-  if(Number.isInteger(e.group))edge.group=e.group
-  return edge
-}
-/** Reads saved sketches. Anything unreadable is copied to a backup key first, never discarded. */
-function loadSheets():{sheets:Sheet[];persist:boolean;notice:string}{
-  let raw:string|null=null
-  try{raw=localStorage.getItem(KEY)}catch{return {sheets:[blank(1)],persist:false,notice:''}}
-  if(!raw)return {sheets:[blank(1)],persist:true,notice:''}
-  let sheets:Sheet[]=[],damaged=false
-  try{
-    const data=JSON.parse(raw)
-    if(!Array.isArray(data))throw Error()
-    for(const s of data){
-      if(typeof s?.name!=='string'||!Array.isArray(s.edges)){damaged=true;continue}
-      const edges=s.edges.map(cleanEdge).filter(Boolean) as Edge[]
-      if(edges.length!==s.edges.length)damaged=true
-      sheets.push({name:s.name.slice(0,55),edges})
-    }
-    if(!data.length)damaged=true
-  }catch{damaged=true}
-  if(!damaged)return {sheets,persist:true,notice:''}
-  try{
-    localStorage.setItem(KEY+'-backup-'+Date.now(),raw)
-    return {sheets:sheets.length?sheets:[blank(1)],persist:true,notice:'Some saved sketch data was unreadable. A backup copy was kept.'}
-  }catch{
-    return {sheets:sheets.length?sheets:[blank(1)],persist:false,notice:'Saved sketches could not be backed up, so nothing is saved this session.'}
-  }
-}
-const units={mm:{f:.1,digits:0},cm:{f:1,digits:1},m:{f:100,digits:3}}
-type Unit=keyof typeof units
-function loadPrefs():{unit:Unit;active:number}{
-  try{
-    const p=JSON.parse(localStorage.getItem(PREFS)||'{}')
-    return {unit:p.unit in units?p.unit:'cm',active:Number.isInteger(p.active)&&p.active>=0?p.active:0}
-  }catch{return {unit:'cm',active:0}}
-}
+const ICON: Record<Tool, typeof Slash> = { select: MousePointer2, line: Slash, poly: Spline, rect: RectangleHorizontal, circle: CircleIcon, measure: Ruler, pan: Hand, door: DoorOpen, window: SquareDashed, text: Type, free: Pencil, eraser: Eraser, trim: Scissors, extend: MoveDiagonal, split: Scissors, offset: Copy, fillet: Spline, chamfer: Slash, join: Plus }
+type Session = { title: string; subtitle: string; status: Measurable['status']; currentMm: number | null; anchor: Point | null; key: string; apply: (mm: number, unit: Unit) => Result; unlock?: { label: string; run: (mm: number, unit: Unit) => Result }; guided?: boolean }
+const ROLES: Role[] = ['room', 'wall', 'furniture', 'cutout', 'reference', 'annotation', 'custom']
+type Extra = { doors: Door[]; windows: WindowSpec[]; furniture: Furniture[] }
 
-/* ---------- small helpers ---------- */
-const tools={Rectangle:RectangleHorizontal,Line:Slash,Measure:MousePointer2,Pan:Hand}
-type Tool=keyof typeof tools
-type View={x:number;y:number;z:number}
-const clampZoom=(v:number)=>Math.max(.01,Math.min(80,v))
-const mid=(a:Point,b:Point)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2})
-const trim=(v:number,digits:number)=>String(Number(v.toFixed(digits)))
-const niceStep=(cm:number)=>{const p=10**Math.floor(Math.log10(cm));const m=cm/p;return (m>=5?5:m>=2?2:1)*p}
-type Drag={down:Point;start:Point;panning:boolean;hit:number;moved:number;type:string}
-type Entry={pointer:Point;type:string}
+export default function Draft({ onBack, onCreate }: { onBack: () => void; onCreate: (name: string, type: RoomType, dims: Project['room'], extra?: Extra) => string | null }) {
+  const [loaded] = useState(loadDocs)
+  const [prefs, setPrefsState] = useState<Prefs>(loadPrefs)
+  const [docs, setDocs] = useState(loaded.docs)
+  const [active, setActive] = useState(Math.min(prefs.active, loaded.docs.length - 1))
+  const doc = docs[active]
+  const [past, setPast] = useState<Doc[]>([]), [future, setFuture] = useState<Doc[]>([])
+  const [selection, setSelection] = useState<string[]>([])
+  const [tool, setToolState] = useState<Tool>(doc.entities.length ? 'select' : 'rect')
+  const [multi, setMulti] = useState(false), [resizeMode, setResizeMode] = useState(false)
+  const [session, setSession] = useState<Session | null>(null), [kpError, setKpError] = useState('')
+  const [panel, setPanel] = useState<'' | 'settings' | 'summary' | 'history' | 'types' | 'wardrobe' | 'export'>('')
+  const [menu, setMenu] = useState(false), [more, setMore] = useState(false), [polyOpen, setPolyOpen] = useState(false)
+  const [guided, setGuided] = useState<{ keys: string[]; i: number } | null>(null)
+  const [notice, setNotice] = useState<{ text: string; tone: 'info' | 'error' } | null>(null)
+  const [creating, setCreating] = useState<ReturnType<typeof planRoom> | null>(null), [roomModal, setRoomModal] = useState(false)
+  const [full, setFull] = useState(false)
+  const [saveError, setSaveError] = useState(!loaded.persist)
+  const [prefill, setPrefill] = useState<{ text: string; n: number } | null>(null)
+  const [pickA, setPickA] = useState<string | null>(null)
+  const api = useRef<CanvasApi>(null), root = useRef<HTMLDivElement>(null), clip = useRef<string[]>([])
+  const dialogs = useDialogs()
+  const say = useCallback((text: string, tone: 'info' | 'error' = 'info') => setNotice({ text, tone }), [])
+  useEffect(() => { if (loaded.notice) say(loaded.notice, 'error') }, [loaded.notice, say])
+  const setPrefs = (p: Prefs) => { setPrefsState(p); savePrefs({ ...p, active }) }
+  useEffect(() => { if (loaded.persist) setSaveError(!saveDocs(docs)) }, [docs, loaded.persist])
+  useEffect(() => { savePrefs({ ...prefs, active }) }, [active])  // eslint-disable-line react-hooks/exhaustive-deps
+  const unit = prefs.unit
+  const setTool = (t: Tool) => { setToolState(t); setPickA(null); setMore(false); setSession(null) }
 
-export default function Draft({onBack,onCreate}:{onBack:()=>void;onCreate:ComponentProps<typeof NewRoomModal>['onCreate']}){
-  const [loaded]=useState(loadSheets)
-  const [prefs0]=useState(loadPrefs)
-  const [sheets,setSheets]=useState(loaded.sheets)
-  const [active,setActive]=useState(Math.min(prefs0.active,loaded.sheets.length-1))
-  const [saveError,setSaveError]=useState(!loaded.persist)
-  const {edges,name}=sheets[active]
-  const [past,setPast]=useState<Edge[][]>([]),[future,setFuture]=useState<Edge[][]>([])
-  const [tool,setTool]=useState<Tool>(edges.length?'Measure':'Rectangle')
-  const [unit,setUnit]=useState<Unit>(prefs0.unit)
-  const [editing,setEditing]=useState(-1)
-  const [entry,setEntry]=useState(''),[entryError,setEntryError]=useState(''),[blockers,setBlockers]=useState<number[]>([])
-  const [creating,setCreating]=useState(false)
-  const [preview,setPreview]=useState<Edge[]>([])
-  const [view,setViewState]=useState<View>({x:0,y:0,z:1})
-  const [penMode,setPenMode]=useState(false)
-  const dialogs=useDialogs()
-  const canvas=useRef<SVGSVGElement>(null)
-  // The view lives in a ref as well, so several pointer events in one frame always build on each other.
-  const viewRef=useRef(view)
-  const pointers=useRef(new Map<number,Entry>()).current
-  const drag=useRef<Drag|null>(null)
-  const penDown=useRef(false),penSeen=useRef(false)
-  const edgesRef=useRef(edges);edgesRef.current=edges
+  /* ---------- document history ---------- */
+  const replace = (d: Doc) => setDocs(all => all.map((x, i) => i === active ? d : x))
+  function commit(d: Doc, label?: string) { setPast(p => [...p.slice(-59), doc]); setFuture([]); replace(d); if (label) say(label) }
+  function undo() { if (!past.length) return; setFuture(f => [doc, ...f]); replace(past[past.length - 1]); setPast(p => p.slice(0, -1)); setSelection([]); setSession(null) }
+  function redo() { if (!future.length) return; setPast(p => [...p, doc]); replace(future[0]); setFuture(f => f.slice(1)); setSelection([]); setSession(null) }
+  function switchTo(i: number, list = docs) { setActive(i); setPast([]); setFuture([]); setSelection([]); setSession(null); setGuided(null); setToolState(list[i].entities.length ? 'select' : 'rect') }
+  const ents = selection.map(id => byId(doc, id)).filter(Boolean) as NonNullable<ReturnType<typeof byId>>[]
+  const one = ents.length === 1 ? ents[0] : null
+  const docNow = useRef(doc); docNow.current = doc
 
-  const shapes=shapesOf(edges),room=roomOf(shapes)
-  const confirmed=edges.filter(e=>e.locked).length
-  const {f:unitFactor,digits}=units[unit]
-  const fmt=(cm:number)=>trim(cm/unitFactor,digits)+' '+unit
-
-  const setView=(next:View)=>{viewRef.current=next;setViewState(next)}
-  const screen=(p:Point,v=view)=>({x:p.x*v.z+v.x,y:p.y*v.z+v.y})
-  const world=(p:Point)=>{const v=viewRef.current;return {x:(p.x-v.x)/v.z,y:(p.y-v.y)/v.z}}
-  const setEdges=(list:Edge[])=>setSheets(all=>all.map((s,i)=>i===active?{...s,edges:list}:s))
-  const rename=(v:string)=>setSheets(all=>all.map((s,i)=>i===active?{...s,name:v}:s))
-
-  function fit(list:Edge[]){
-    const el=canvas.current
-    if(!el)return
-    if(!list.length)return setView({x:0,y:0,z:1})
-    const b=bounds(list)
-    // Room for the dimension labels on every side, and for the zoom buttons and scale bar below.
-    const gx=el.clientWidth<600?110:170,gy=180
-    const z=clampZoom(Math.min((el.clientWidth-gx)/(b.width||1),(el.clientHeight-gy)/(b.depth||1)))
-    setView({z,x:el.clientWidth/2-(b.x+b.width/2)*z,y:el.clientHeight/2-20-(b.y+b.depth/2)*z})
-  }
-  /** Re-frame only when the sketch has left the screen; never throw away a deliberate zoom. */
-  function keepVisible(list:Edge[]){
-    const el=canvas.current
-    if(!el||!list.length)return
-    const b=bounds(list),v=viewRef.current,m=70
-    const a=screen({x:b.x,y:b.y},v),c=screen({x:b.x+b.width,y:b.y+b.depth},v)
-    if(a.x<m||a.y<m||c.x>el.clientWidth-m||c.y>el.clientHeight-m||(c.x-a.x<40&&c.y-a.y<40))fit(list)
-  }
-  function zoom(ratio:number,from:Point,to=from){
-    const v=viewRef.current,p=world(from),z=clampZoom(v.z*ratio)
-    setView({x:to.x-p.x*z,y:to.y-p.y*z,z})
-  }
-  const centre=()=>({x:canvas.current!.clientWidth/2,y:canvas.current!.clientHeight/2})
-  const local=(e:PointerEvent<SVGSVGElement>)=>{const r=e.currentTarget.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}}
-
-  /* ---------- lifecycle ---------- */
-  useEffect(()=>{
-    const el=canvas.current!
-    let size={w:0,h:0}
-    const observer=new ResizeObserver(()=>{
-      const w=el.clientWidth,h=el.clientHeight
-      if(!w||!h)return
-      if(!size.w)fit(edgesRef.current)
-      else{
-        const v=viewRef.current
-        setView({...v,x:v.x+(w-size.w)/2,y:v.y+(h-size.h)/2})
-        if((w>h)!==(size.w>size.h))keepVisible(edgesRef.current)  // iPad rotated
-      }
-      size={w,h}
+  /* ---------- measurement sessions (the floating keypad) ---------- */
+  const keyOf = (d: Doc, t: Target) => { const s = JSON.stringify(t); return dimItems(d, 'all', [], unit).find(i => i.target && JSON.stringify(i.target) === s) }
+  function openFor(d: Doc, t: Target, anchor: Point | null, guidedRun: boolean) {
+    const m = measurables(d).find(x => x.key === JSON.stringify(t)); if (!m) return
+    const it = keyOf(d, t)
+    setKpError(''); setPickA(null)
+    const exec = (mm: number, u: Unit, unlock?: boolean): Result => setMeasurement(d, t, mm, { unit: u, unlock })
+    setSession({
+      title: m.label, status: m.status, currentMm: m.mm ?? cmToMm(m.cm), anchor, key: it?.key ?? '', guided: guidedRun,
+      subtitle: m.status === 'confirmed' ? `Confirmed ${formatMm(m.mm ?? cmToMm(m.cm), unit)} ${unit}` : m.status === 'derived' ? 'Calculated from other measurements' : `Estimated ${formatMm(cmToMm(m.cm), unit)} ${unit}. Enter the measured value.`,
+      apply: (mm: number, u: Unit) => exec(mm, u), unlock: t.kind === 'polyEdge' ? { label: 'Unlock confirmed edges and apply', run: (mm: number, u: Unit) => exec(mm, u, true) } : undefined,
     })
-    observer.observe(el)
-    return ()=>observer.disconnect()
-  },[active])
-  useEffect(()=>{
-    if(!loaded.persist)return
-    try{localStorage.setItem(KEY,JSON.stringify(sheets));setSaveError(false)}catch{setSaveError(true)}
-  },[sheets,loaded.persist])
-  useEffect(()=>{try{localStorage.setItem(PREFS,JSON.stringify({unit,active}))}catch{/* preferences are optional */}},[unit,active])
-  useEffect(()=>{
-    // React's onWheel is passive: a native listener is needed to stop the page zooming on trackpad pinch.
-    const el=canvas.current!
-    const wheel=(e:WheelEvent)=>{
-      e.preventDefault()
-      const r=el.getBoundingClientRect(),at={x:e.clientX-r.left,y:e.clientY-r.top}
-      const trackpadScroll=!e.ctrlKey&&!e.metaKey&&e.deltaMode===0&&(e.deltaX!==0||!Number.isInteger(e.deltaY))
-      if(trackpadScroll){const v=viewRef.current;setView({...v,x:v.x-e.deltaX,y:v.y-e.deltaY})}   // two-finger scroll pans
-      else zoom(Math.exp(-e.deltaY*(e.ctrlKey?.01:.002)),at)                                      // wheel or pinch zooms
+    if (it) api.current?.reveal({ x: (it.a.x + it.b.x) / 2, y: (it.a.y + it.b.y) / 2 })
+  }
+  function run(r: Result, label?: string): boolean {
+    if (!r.ok) { setKpError(r.message); say(r.message, 'error'); return false }
+    commit(r.doc, r.note ?? label); return true
+  }
+  function applyKeypad(mm: number, u: Unit, next: boolean) {
+    if (!session) return
+    const r = session.apply(mm, u)
+    if (!r.ok) { setKpError(r.message); return }
+    const d: Doc = { ...r.doc, history: [...(r.doc.history ?? []).slice(-49), { label: session.title, entity: '', mm, unit: u, at: Date.now() }] }
+    commit(d, r.note ?? `${session.title}: ${formatMm(mm, u)} ${u} confirmed`)
+    const g = session.guided && guided
+    setSession(null)
+    if (g && next) {
+      if (guided.i + 1 >= guided.keys.length) { setGuided(null); say('All measurements entered.') } else stepGuided(guided.i + 1, d, guided.keys)
     }
-    el.addEventListener('wheel',wheel,{passive:false})
-    return ()=>el.removeEventListener('wheel',wheel)
-  },[])
-  useEffect(()=>{
-    const key=(e:KeyboardEvent)=>{
-      if(editing>=0||creating||dialogs.open||(e.target as HTMLElement).closest('input,textarea,select'))return
-      const mod=e.ctrlKey||e.metaKey
-      if(mod&&e.key.toLowerCase()==='z'){e.preventDefault();if(e.shiftKey)redo();else undo()}
-      else if(mod&&e.key.toLowerCase()==='y'){e.preventDefault();redo()}
-      else if(e.key==='Escape'&&drag.current){drag.current=null;pointers.clear();setPreview([])}
+  }
+  const guidedList = (d: Doc) => measurables(d).filter(m => m.status === 'estimated' && m.target.kind !== 'dim').map(m => m.key)
+  function startGuided() {
+    const keys = guidedList(doc)
+    if (!keys.length) return say('Everything is already confirmed.')
+    setSelection([]); setGuided({ keys, i: 0 }); stepGuided(0, doc, keys)
+  }
+  function stepGuided(i: number, d: Doc, keys: string[]) { setGuided({ keys, i }); if (keys[i]) setTimeout(() => openFor(d, JSON.parse(keys[i]) as Target, null, true), 0) }
+  const stepTo = (delta: number) => { if (guided) stepGuided(Math.max(0, Math.min(guided.keys.length - 1, guided.i + delta)), doc, guided.keys) }
+  const guidedLabel = guided ? measurables(doc).find(m => m.key === guided.keys[guided.i])?.label : ''
+
+  /* ---------- tool picks (split / offset / fillet / chamfer / join) ---------- */
+  function ask(title: string, subtitle: string, apply: (cm: number) => Result, screen: Point | null) {
+    setKpError('')
+    setSession({ title, subtitle, status: 'estimated', currentMm: null, anchor: screen, key: '', apply: mm => apply(mm / 10) })
+  }
+  function onPick(t: Tool, hit: { id: string; part: string; index: number }, _at: Point, screen: Point) {
+    const e = byId(doc, hit.id); if (!e) return
+    if (t === 'join') {
+      if (!pickA) { setPickA(e.id); setSelection([e.id]); return say('Now tap the line that touches it.') }
+      const a = pickA; setPickA(null); if (run(joinLines(doc, a, e.id))) setSelection([a]); return
     }
-    window.addEventListener('keydown',key)
-    return ()=>window.removeEventListener('keydown',key)
+    if (e.locked) return say(`${e.name} is locked.`, 'error')
+    setSelection([e.id])
+    if (t === 'split') {
+      if (hit.part === 'body') return say('Tap an edge or line, not the inside.', 'error')
+      const p = toPoly(e); if (!p) return say('Split works on lines and outlines.', 'error')
+      const a = p.pts[hit.index], b = p.pts[(hit.index + 1) % p.pts.length], len = Math.hypot(b.x - a.x, b.y - a.y)
+      ask('Split at…', `Distance from the start of this ${formatMm(cmToMm(len), unit)} ${unit} edge`, cm => splitEdge(doc, e.id, hit.index, cm), screen)
+    } else if (t === 'offset') ask('Offset by…', 'A copy is added, outside the shape', cm => offsetEntity(doc, e.id, cm), screen)
+    else if (t === 'fillet' || t === 'chamfer') {
+      if (hit.part !== 'vertex') return say('Tap a corner.', 'error')
+      ask(t === 'fillet' ? 'Round corner: radius' : 'Cut corner: distance', 'Measured along both edges', cm => roundCorner(doc, e.id, hit.index, cm, t), screen)
+    }
+  }
+  async function askText(at: Point) {
+    const v = await dialogs.prompt({ title: 'Note', label: 'Text (Arabic or English)', confirmLabel: 'Add', validate: s => s.trim() ? null : 'Type something.' })
+    if (v) commit({ ...doc, updated: Date.now(), entities: [...doc.entities, { kind: 'text', id: Math.random().toString(36).slice(2), name: 'Note', role: 'annotation', at, text: v.trim().slice(0, 200), size: 14 }] }, 'Note added')
+  }
+
+  /* ---------- actions on the selection ---------- */
+  const lockedSel = ents.some(e => e.locked)
+  async function removeSel() {
+    if (!ents.length) return
+    const names = ents.map(e => e.name).join(', ')
+    if (ents.length > 1 || ents[0].role === 'room') { if (!(await dialogs.confirm({ title: `Delete ${ents.length > 1 ? ents.length + ' objects' : ents[0].name}?`, message: names + ', and anything attached to it. You can undo this.', confirmLabel: 'Delete', danger: true }))) return }
+    commit(deleteEntities(doc, selection), `Deleted ${names}`); setSelection([])
+  }
+  function dup() { const r = duplicateEntities(doc, selection); commit(r.doc, 'Duplicated'); setSelection(r.ids) }
+  async function rotateExact() {
+    const v = await dialogs.prompt({ title: 'Rotate', label: 'Angle in degrees (clockwise)', initial: '45', validate: s => Number.isFinite(Number(s)) && Number(s) !== 0 ? null : 'Enter an angle, e.g. 30 or -15.' })
+    if (v && one) run(rotateEntity(doc, one.id, Number(v)))
+  }
+  async function renameSel() { if (!one) return; const v = await dialogs.prompt({ title: 'Rename', label: 'Name', initial: one.name }); if (v?.trim()) commit(renameEntity(doc, one.id, v.trim().slice(0, 40))) }
+  const keys = useRef({ undo, redo, dup, removeSel }); keys.current = { undo, redo, dup, removeSel }
+  useEffect(() => {
+    const kd = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest('input,textarea,select,[role=dialog]') || dialogs.open) return
+      const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase()
+      if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) keys.current.redo(); else keys.current.undo() }
+      else if (mod && k === 'y') { e.preventDefault(); keys.current.redo() }
+      else if (mod && k === 'c') clip.current = selection
+      else if (mod && k === 'v' && clip.current.length) { e.preventDefault(); const r = duplicateEntities(doc, clip.current); commit(r.doc, 'Pasted'); setSelection(r.ids) }
+      else if (mod && k === 'd') { e.preventDefault(); keys.current.dup() }
+      else if ((k === 'delete' || k === 'backspace') && selection.length && !session) { e.preventDefault(); void keys.current.removeSel() }
+      else if (!mod && !session && !e.altKey) { const m: Record<string, Tool> = { v: 'select', l: 'line', p: 'poly', r: 'rect', c: 'circle', m: 'measure', h: 'pan', d: 'door', w: 'window', e: 'eraser' }; if (m[k]) setTool(m[k]) }
+    }
+    window.addEventListener('keydown', kd); return () => window.removeEventListener('keydown', kd)
   })
 
-  /* ---------- history ---------- */
-  function commit(list:Edge[]){
-    setPast([...past.slice(-49),edges]);setFuture([]);setEdges(list);closeEditor()
+  /* ---------- sketches and project ---------- */
+  function newSketch(t: ProjectType) {
+    const d = presetFor(t, newDoc(`${PROJECT_TYPES[t].label} ${docs.length + 1}`, t)), next = [...docs, d]
+    setDocs(next); setPanel(''); switchTo(next.length - 1, next)
   }
-  function undo(){
-    if(!past.length)return
-    const prev=past[past.length-1]
-    setFuture([edges,...future]);setPast(past.slice(0,-1));setEdges(prev);keepVisible(prev)
+  async function removeSketch() {
+    if (!(await dialogs.confirm({ title: 'Delete this sketch?', message: `“${doc.name}” and its measurements will be removed from this device. Your RoomForm rooms are not affected.`, confirmLabel: 'Delete sketch', danger: true }))) return
+    const rest = docs.filter((_, i) => i !== active), next = rest.length ? rest : [newDoc('Sketch 1')]
+    setDocs(next); switchTo(Math.min(active, next.length - 1), next)
   }
-  function redo(){
-    if(!future.length)return
-    const next=future[0]
-    setPast([...past,edges]);setFuture(future.slice(1));setEdges(next);keepVisible(next)
+  function duplicateSketch() { const c = { ...doc, id: Math.random().toString(36).slice(2), name: doc.name + ' copy', created: Date.now(), updated: Date.now() }; const next = [...docs, c]; setDocs(next); switchTo(next.length - 1, next) }
+  async function importFile(f: File) {
+    try {
+      const { parseDraftJson } = await import('./draft/exporter')
+      const r = parseDraftJson(await f.text())
+      if (!r.docs.length) return say('No sketches found in that file.', 'error')
+      const next = [...docs, ...r.docs]; setDocs(next); switchTo(next.length - 1, next)
+      say(`Imported ${r.docs.length} sketch${r.docs.length > 1 ? 'es' : ''} as copies.${r.warnings.length ? ' ' + r.warnings[0] : ''}`)
+    } catch { say('That file could not be read.', 'error') }
   }
-  function switchTo(i:number,list=sheets){
-    setActive(i);setPast([]);setFuture([]);closeEditor();setTool(list[i].edges.length?'Measure':'Rectangle')
-  }
-  async function removeSheet(){
-    const ok=await dialogs.confirm({title:'Delete this sketch?',message:`“${name}” and its measurements will be removed from this device. Your RoomForm rooms are not affected.`,confirmLabel:'Delete sketch',danger:true})
-    if(!ok)return
-    const rest=sheets.filter((_,i)=>i!==active)
-    const next=rest.length?rest:[blank(1)]
-    setSheets(next);switchTo(Math.min(active,next.length-1),next)
-  }
+  const startCreate = () => { setMenu(false); setRoomModal(false); setCreating(planRoom(doc, one?.role === 'room' ? one.id : undefined)) }
+  function fullscreen() { const el = root.current!; if (document.fullscreenElement) void document.exitFullscreen(); else if (el.requestFullscreen) void el.requestFullscreen().catch(() => setFull(f => !f)); else setFull(f => !f) }
+  useEffect(() => { const h = () => setFull(!!document.fullscreenElement); document.addEventListener('fullscreenchange', h); return () => document.removeEventListener('fullscreenchange', h) }, [])
+  const wardrobe = ents.find(e => e.kind === 'wardrobe') ?? doc.entities.find(e => e.kind === 'wardrobe')
+  const apiSize = api.current?.size() ?? { w: 800, h: 600 }
+  const hasRoom = doc.entities.some(e => e.role === 'room')
+  const highlight = session?.key || (guided && guided.keys[guided.i] ? keyOf(doc, JSON.parse(guided.keys[guided.i]) as Target)?.key ?? null : null)
 
-  /* ---------- pointer input (touch, mouse and Apple Pencil share one path) ---------- */
-  const snapRadius=(type:string)=>(type==='touch'?24:14)/viewRef.current.z
-  const grid=()=>viewRef.current.z>=8?.1:1
-  function target(p:Point,type:string,from?:Point):Point{
-    const g=grid(),w=world(p)
-    return snap({x:Math.round(w.x/g)*g,y:Math.round(w.y/g)*g},edges,snapRadius(type),from)
-  }
-  function shapeTo(d:Drag,p:Point):Edge[]{
-    const b=target(p,d.type,tool==='Line'?d.start:undefined)
-    return tool==='Rectangle'?box(d.start,b):[{a:d.start,b}]
-  }
-  function down(e:PointerEvent<SVGSVGElement>){
-    if(e.button>1)return
-    if(e.pointerType==='pen')penSeen.current=true
-    // While the Pencil is on the glass, a resting palm or finger must not turn the stroke into a pinch.
-    if(e.pointerType==='touch'&&penDown.current)return
-    try{e.currentTarget.setPointerCapture(e.pointerId)}catch{/* synthetic or already released pointer */}
-    if(e.pointerType==='pen'){
-      // A palm that landed before the Pencil must not turn the stroke into a pinch.
-      for(const [id,held] of pointers)if(held.type==='touch')pointers.delete(id)
-      drag.current=null;penDown.current=true;setPenMode(true)
-    }
-    const p=local(e)
-    pointers.set(e.pointerId,{pointer:p,type:e.pointerType})
-    setPreview([])
-    if(pointers.size!==1){drag.current=null;return}
-    // With a Pencil in use, fingers are for navigating, never for drawing.
-    const panning=e.button===1||tool==='Pan'||tool==='Measure'||(e.pointerType==='touch'&&penSeen.current)
-    const hit=Number((e.target as Element).closest('[data-edge]')?.getAttribute('data-edge')??-1)
-    drag.current={down:p,start:panning?world(p):target(p,e.pointerType),panning,hit,moved:0,type:e.pointerType}
-  }
-  function motion(e:PointerEvent<SVGSVGElement>){
-    const entry=pointers.get(e.pointerId)
-    if(!entry)return
-    const p=local(e)
-    pointers.set(e.pointerId,{...entry,pointer:p})
-    if(pointers.size===2){
-      const other=[...pointers].find(([id])=>id!==e.pointerId)![1].pointer
-      zoom(distance(other,p)/Math.max(1,distance(other,entry.pointer)),mid(other,entry.pointer),mid(other,p))
-    }else if(drag.current){
-      const d=drag.current
-      d.moved=Math.max(d.moved,distance(p,d.down))
-      if(d.panning)zoom(1,entry.pointer,p)
-      else if(d.moved>=tapSlop(d.type))setPreview(shapeTo(d,p))
-    }
-  }
-  const tapSlop=(type:string)=>type==='touch'?10:6
-  function release(id:number){
-    const entry=pointers.get(id)
-    pointers.delete(id)
-    if(entry?.type==='pen')penDown.current=false
-    return entry
-  }
-  function up(e:PointerEvent<SVGSVGElement>){
-    if(!release(e.pointerId))return
-    setPreview([])
-    const d=drag.current
-    if(!d)return
-    drag.current=null
-    if(d.moved<tapSlop(d.type)){
-      if(d.hit>=0&&d.hit<edges.length&&tool!=='Pan'){setEditing(d.hit);setEntry('');setEntryError('');setBlockers([])}
-    }else if(!d.panning){
-      const added=shapeTo(d,local(e))
-      if(added.every(edge=>lengthOf(edge)>=.1)){
-        const group=tool==='Rectangle'?Math.max(0,...edges.map(e=>e.group??0))+1:undefined
-        commit([...edges,...(group?added.map(e=>({...e,group})):added)])
-        if(tool==='Rectangle')setTool('Measure')
-      }
-    }
-  }
-  function cancel(e:PointerEvent<SVGSVGElement>){
-    release(e.pointerId)
-    if(!pointers.size)drag.current=null
-    setPreview([])
-  }
+  const Tb = ({ t }: { t: Tool }) => { const I = ICON[t]; return <button type="button" className={`rf-tool ${tool === t ? 'on' : ''}`} aria-pressed={tool === t} aria-label={TOOL_LABEL[t]} title={TOOL_LABEL[t]} onClick={() => setTool(t)}><I /><span>{TOOL_LABEL[t]}</span></button> }
 
-  /* ---------- length entry ---------- */
-  const closeEditor=()=>{setEditing(-1);setBlockers([])}
-  function apply(unlock:number[]=[]){
-    if(!/^(?:[0-9]+[.,]?[0-9]*|[.,][0-9]+)$/.test(entry.trim()))return setEntryError('Enter a decimal length.')
-    const cm=Number(entry.replace(',','.'))*unitFactor
-    if(!Number.isFinite(cm)||cm<.1||cm>100000||Math.abs(cm*10-Math.round(cm*10))>1e-6)return setEntryError('Enter 1 mm to 1 km, in whole millimeters.')
-    const exact=Math.round(cm*10)/10
-    const base=unlock.length?edges.map((e,i)=>unlock.includes(i)?{...e,locked:false}:e):edges
-    const list=resize(base,editing,exact)
-    if(!list){
-      const blocking=conflicts(base,editing,exact)
-      setBlockers(blocking)
-      return setEntryError(blocking.length
-        ?`Conflicts with the confirmed ${blocking.map(i=>fmt(lengthOf(edges[i]))).join(' and ')} edge${blocking.length>1?'s':''}. Opposite walls of a rectangle stay equal.`
-        :'That length would collapse the shape.')
-    }
-    const before=shapes.find(s=>s.indices.includes(editing))
-    if(before?.closed&&!shapesOf(list).find(s=>s.indices.includes(editing))?.closed)return setEntryError('That length would make the outline cross itself or open it.')
-    commit(list);keepVisible(list)
-  }
+  return <div className={`rf-draft ${full ? 'full' : ''}`} ref={root} data-tool={tool}>
+    <header className="rf-head">
+      <button type="button" className="rf-icon" aria-label="Back to RoomForm" onClick={onBack}><ArrowLeft /></button>
+      <input className="rf-name" aria-label="Sketch name" maxLength={55} value={doc.name} onChange={e => replace({ ...doc, name: e.target.value })} />
+      <select className="rf-pick rf-sketches hide-s" title="Switch sketch" aria-label="Saved sketches" value={active} onChange={e => switchTo(+e.target.value)}>{docs.map((d, i) => <option key={d.id} value={i}>{d.name}</option>)}</select>
+      <button type="button" className="rf-icon" aria-label="Undo" disabled={!past.length} onClick={undo}><Undo2 /></button>
+      <button type="button" className="rf-icon" aria-label="Redo" disabled={!future.length} onClick={redo}><Redo2 /></button>
+      <div className="rf-seg hide-s" role="radiogroup" aria-label="Units">{(['mm', 'cm', 'm'] as Unit[]).map(u => <button type="button" role="radio" aria-checked={u === unit} className={u === unit ? 'on' : ''} key={u} onClick={() => setPrefs({ ...prefs, unit: u })}>{u}</button>)}</div>
+      <button type="button" className="rf-btn hide-s" onClick={() => setPanel('export')}><Download /> Export</button>
+      <button type="button" className="rf-btn accent" disabled={!hasRoom} title={hasRoom ? '' : 'Mark a closed shape as Room first'} onClick={startCreate}><Home /><span>Create Room</span></button>
+      <div className="rf-menu-wrap">
+        <button type="button" className="rf-icon" aria-label="More" aria-expanded={menu} onClick={() => setMenu(m => !m)}><MoreHorizontal /></button>
+        {menu && <div className="rf-menu" role="menu" onClick={() => setMenu(false)}>
+          <select className="rf-pick show-s" aria-label="Saved sketches (menu)" value={active} onClick={e => e.stopPropagation()} onChange={e => switchTo(+e.target.value)}>{docs.map((d, i) => <option key={d.id} value={i}>{d.name}</option>)}</select>
+          <div className="rf-seg show-s" role="radiogroup" aria-label="Units (menu)" onClick={e => e.stopPropagation()}>{(['mm', 'cm', 'm'] as Unit[]).map(u => <button type="button" role="radio" aria-checked={u === unit} className={u === unit ? 'on' : ''} key={u} onClick={() => setPrefs({ ...prefs, unit: u })}>{u}</button>)}</div>
+          <button role="menuitem" onClick={() => setPanel('types')}>New sketch…</button>
+          <button role="menuitem" onClick={async () => { const v = await dialogs.prompt({ title: 'Rename sketch', label: 'Name', initial: doc.name }); if (v?.trim()) replace({ ...doc, name: v.trim().slice(0, 55) }) }}>Rename</button>
+          <button role="menuitem" onClick={duplicateSketch}>Duplicate</button>
+          <button role="menuitem" onClick={() => void removeSketch()}>Delete…</button>
+          <hr />
+          <button role="menuitem" onClick={startGuided}><ListChecks /> Guided measurement</button>
+          <button role="menuitem" onClick={() => setPanel('history')}>Measurement history</button>
+          <button role="menuitem" onClick={() => setPanel('summary')}>Areas and totals</button>
+          <button role="menuitem" onClick={() => commit(addWardrobeAt(doc, 0, 0), 'Wardrobe added (estimated sizes)')}>Add wardrobe</button>
+          {wardrobe && <button role="menuitem" onClick={() => setPanel('wardrobe')}>Wardrobe views</button>}
+          <hr />
+          <button role="menuitem" className="show-s" onClick={() => setPanel('export')}>Export…</button>
+          <label role="menuitem" className="rf-file" onClick={e => e.stopPropagation()}>Import JSON<input type="file" accept="application/json,.json" onChange={e => { const f = e.target.files?.[0]; if (f) void importFile(f); e.target.value = ''; setMenu(false) }} /></label>
+          <button role="menuitem" onClick={() => setPanel('export')}>Print / PDF…</button>
+          <button role="menuitem" onClick={() => setPanel('settings')}>Settings</button>
+          <button role="menuitem" className="show-s" onClick={fullscreen}>{full ? 'Exit fullscreen' : 'Fullscreen'}</button>
+        </div>}
+      </div>
+      <button type="button" className="rf-icon hide-s" aria-label={full ? 'Exit fullscreen' : 'Fullscreen'} onClick={fullscreen}>{full ? <Minimize2 /> : <Maximize2 />}</button>
+    </header>
 
-  /* ---------- labels: pushed outward from the shape and kept apart ---------- */
-  const all=[...edges,...preview]
-  const shapeOfEdge=new Map<number,Shape>()
-  shapes.forEach(s=>s.indices.forEach(i=>shapeOfEdge.set(i,s)))
-  const centroid=(i:number)=>{
-    const list=i<edges.length?(shapeOfEdge.get(i)?.indices.map(j=>edges[j])??[]):preview
-    const pts=list.flatMap(e=>[e.a,e.b].map(p=>screen(p)))
-    return pts.length>2?{x:pts.reduce((s,p)=>s+p.x,0)/pts.length,y:pts.reduce((s,p)=>s+p.y,0)/pts.length}:null
-  }
-  const placed:{x:number;y:number;hx:number;hy:number}[]=[]
-  const labelAt=new Map<number,{x:number;y:number;rot:number;w:number;off:number;nx:number;ny:number;len:number}|null>()
-  all.map((e,i)=>({i,len:distance(screen(e.a),screen(e.b))})).sort((p,q)=>q.len-p.len).forEach(({i,len})=>{
-    const e=all[i],a=screen(e.a),b=screen(e.b),m=mid(a,b)
-    const dx=b.x-a.x,dy=b.y-a.y,l=Math.hypot(dx,dy)||1
-    let nx=-dy/l,ny=dx/l
-    const c=centroid(i)
-    const outward=c?(m.x-c.x)*nx+(m.y-c.y)*ny:(ny>0||(ny===0&&nx<0)?-1:1)   // lone line: label above or to the right
-    if(outward<0){nx=-nx;ny=-ny}
-    let rot=Math.atan2(dy,dx)*180/Math.PI
-    if(rot>90)rot-=180
-    if(rot<=-90)rot+=180
-    const w=fmt(lengthOf(e)).length*8.6+22,cos=Math.abs(Math.cos(rot*Math.PI/180)),sin=Math.abs(Math.sin(rot*Math.PI/180))
-    const hx=cos*w/2+sin*14,hy=sin*w/2+cos*14
-    for(const off of [24,58,92]){
-      const x=m.x+nx*off,y=m.y+ny*off
-      const onScreen=!canvas.current||(x-hx>=0&&x+hx<=canvas.current.clientWidth&&y-hy>=0&&y+hy<=canvas.current.clientHeight)
-      if(onScreen&&!placed.some(q=>Math.abs(q.x-x)<q.hx+hx+3&&Math.abs(q.y-y)<q.hy+hy+3)){
-        placed.push({x,y,hx,hy});labelAt.set(i,{x,y,rot,w,off,nx,ny,len});return
-      }
-    }
-    if(len>=w){const x=m.x+nx*24,y=m.y+ny*24;placed.push({x,y,hx,hy});labelAt.set(i,{x,y,rot,w,off:24,nx,ny,len})}
-    else labelAt.set(i,null)
-  })
+    <div className="rf-stage">
+      <Canvas ref={api} doc={doc} selection={selection} tool={tool} prefs={prefs} unit={unit} multi={multi} handles={resizeMode}
+        highlight={highlight} editingKey={session?.key || null} polyOpen={polyOpen}
+        onSelect={setSelection} onCommit={commit} onLive={() => undefined} onEdit={(t, a) => setTimeout(() => openFor(docNow.current, t, a, false), 30)} onNotice={m => say(m, 'error')} onTool={setTool}
+        onText={pt => void askText(pt)} onLabelOff={(k, off) => replace({ ...doc, labelOff: { ...(doc.labelOff ?? {}), [k]: off } })} onPolyOpen={setPolyOpen} onPick={onPick} />
 
-  /* ---------- scale bar ---------- */
-  const barCm=niceStep(110/view.z),barPx=barCm*view.z
-  const step=20*view.z*10**Math.ceil(Math.log10(1/view.z))
+      <nav className="rf-palette" aria-label="Tools">
+        {PRIMARY.map(t => <Tb key={t} t={t} />)}
+        <button type="button" className={`rf-tool ${more ? 'on' : ''}`} aria-expanded={more} aria-label="More tools" onClick={() => setMore(m => !m)}><MoreHorizontal /><span>More</span></button>
+        {more && <div className="rf-more">{SECONDARY.map(t => <Tb key={t} t={t} />)}</div>}
+      </nav>
 
-  /* ---------- summary text ---------- */
-  const others=shapes.filter(s=>s!==room)
-  const describe=(s:Shape)=>s.stats?`${fmt(s.bounds.width)} × ${fmt(s.bounds.depth)}${s.stats.rectangle?'':' outline'}, ${trim(s.stats.area/10000,2)} m²`:`open run ${fmt(s.length)}`
-  const fitsRoom=!!room&&[room.bounds.width,room.bounds.depth].every(v=>v>=ROOM_LIMITS.min&&v<=ROOM_LIMITS.max)
-  const canCreate=!!room?.stats?.ready&&fitsRoom
-  const hint=!edges.length?'':!room?'Close a shape to see its area.':!room.stats!.rectangle?'RoomForm rooms are rectangular. This outline is measured, but it cannot become a room.':!room.stats!.ready?'Confirm the width and depth to create a room.':!fitsRoom?`RoomForm rooms are ${ROOM_LIMITS.min/100} m to ${ROOM_LIMITS.max/100} m on each side, so this shape cannot become a room.`:''
-  const roomMeasured=!!room&&(room.stats!.ready||room.indices.every(i=>edges[i].locked))
-  const sheetsList=sheets
+      {polyOpen && <div className="rf-poly"><button type="button" className="rf-soft" onClick={() => window.dispatchEvent(new CustomEvent('draft-poly', { detail: 'undo' }))}>Undo point</button><button type="button" className="rf-soft" onClick={() => window.dispatchEvent(new CustomEvent('draft-poly', { detail: 'finish' }))}>Finish line</button><button type="button" className="rf-apply" onClick={() => window.dispatchEvent(new CustomEvent('draft-poly', { detail: 'close' }))}>Close shape</button></div>}
 
-  return <div className="rf-draft">
-    <div className="rf-row">
-      <button onClick={onBack} aria-label="Back to RoomForm"><ArrowLeft/></button>
-      <strong>RoomForm / Draft</strong>
-      <button aria-label="Undo" disabled={!past.length} onClick={undo}><Undo2/></button>
-      <button aria-label="Redo" disabled={!future.length} onClick={redo}><Redo2/></button>
-      <select aria-label="Measurement units" value={unit} onChange={e=>setUnit(e.target.value as Unit)}>{Object.keys(units).map(u=><option key={u}>{u}</option>)}</select>
-      <button className="rf-primary" disabled={!canCreate} title={hint} onClick={()=>setCreating(true)}>Create room</button>
+      {ents.length > 0 && tool === 'select' && !session && <div className="rf-ctx" role="toolbar" aria-label="Selected object">
+        <button type="button" className="rf-chip" onClick={() => void renameSel()} title="Rename">{ents.length > 1 ? `${ents.length} selected` : one!.name}</button>
+        {one && <select className="rf-pick" aria-label="Role" value={one.role} disabled={one.kind === 'door' || one.kind === 'window'} onChange={e => commit({ ...doc, updated: Date.now(), entities: doc.entities.map(x => x.id === one.id ? { ...x, role: e.target.value as Role } : x) })}>{ROLES.map(r => <option key={r} value={r}>{r === 'room' ? 'Room boundary' : r[0].toUpperCase() + r.slice(1)}</option>)}</select>}
+        <div className="rf-seg" role="radiogroup" aria-label="Edit mode"><button type="button" role="radio" aria-checked={!resizeMode} className={!resizeMode ? 'on' : ''} onClick={() => setResizeMode(false)}><Move /> Move</button><button type="button" role="radio" aria-checked={resizeMode} className={resizeMode ? 'on' : ''} onClick={() => setResizeMode(true)}><MoveDiagonal /> Resize</button></div>
+        <button type="button" className={`rf-icon ${multi ? 'on' : ''}`} aria-pressed={multi} aria-label="Select several" title="Select several" onClick={() => setMulti(m => !m)}><Plus /></button>
+        <button type="button" className="rf-icon" aria-label="Rotate 90°" title="Rotate 90°" disabled={lockedSel || !one} onClick={() => one && run(rotateEntity(doc, one.id, 90))}><RotateCw /></button>
+        <button type="button" className="rf-icon" aria-label="Rotate exact angle" title="Rotate exact angle" disabled={lockedSel || !one} onClick={() => void rotateExact()}><ScanLine /></button>
+        <button type="button" className="rf-icon" aria-label="Mirror" title="Mirror" disabled={lockedSel || !one} onClick={() => one && run(mirrorEntity(doc, one.id, 'h'))}><FlipHorizontal2 /></button>
+        <button type="button" className="rf-icon" aria-label="Duplicate" title="Duplicate" onClick={dup}><Copy /></button>
+        <button type="button" className="rf-icon" aria-label={lockedSel ? 'Unlock' : 'Lock'} title={lockedSel ? 'Unlock' : 'Lock'} onClick={() => commit(setLocked(doc, selection, !lockedSel))}>{lockedSel ? <Unlock /> : <Lock />}</button>
+        {ents.length > 1 && <button type="button" className="rf-icon" aria-label="Group" title="Group / ungroup" onClick={() => commit(groupEntities(doc, selection, !ents.every(e => e.group)))}><Group /></button>}
+        {one?.kind === 'rect' && <button type="button" className="rf-soft" onClick={() => run(convertToPoly(doc, one.id))}>Edit outline</button>}
+        {one?.kind === 'rect' && one.role !== 'room' && <button type="button" className="rf-soft" onClick={() => run(addCutout(doc, one.id, 'rect'))}>+ Cutout</button>}
+        {one?.kind === 'rect' && one.role !== 'room' && <button type="button" className="rf-soft" onClick={() => run(addCutout(doc, one.id, 'circle'))}>+ Round cutout</button>}
+        {one && (one.kind === 'door' || one.kind === 'window') && <button type="button" className="rf-soft" onClick={() => commit({ ...doc, entities: doc.entities.map(x => x.id === one.id && (x.kind === 'door' || x.kind === 'window') ? { ...x, swing: x.swing === 'in' ? 'out' : 'in' } : x) })}>Flip swing</button>}
+        {one?.kind === 'door' && <button type="button" className="rf-soft" onClick={() => commit({ ...doc, entities: doc.entities.map(x => x.id === one.id && x.kind === 'door' ? { ...x, hinge: x.hinge === 'start' ? 'end' : 'start' } : x) })}>Hinge side</button>}
+        {one?.kind === 'wardrobe' && <button type="button" className="rf-soft" onClick={() => setPanel('wardrobe')}>Views</button>}
+        <button type="button" className="rf-icon danger" aria-label="Delete" title="Delete" onClick={() => void removeSel()}><Trash2 /></button>
+      </div>}
+
+      {guided && <div className="rf-guided" role="status">
+        <div><small>Guided measurement · {guided.i + 1} of {guided.keys.length}</small><b>{guidedLabel}</b></div>
+        <div className="rf-guided-bar"><i style={{ width: `${(guided.i / guided.keys.length) * 100}%` }} /></div>
+        <div className="rf-row"><button type="button" className="rf-icon" aria-label="Previous" disabled={guided.i === 0} onClick={() => stepTo(-1)}><ChevronLeft /></button><button type="button" className="rf-soft" onClick={() => guided.i + 1 >= guided.keys.length ? setGuided(null) : stepTo(1)}>Skip</button><button type="button" className="rf-icon" aria-label="Next" disabled={guided.i + 1 >= guided.keys.length} onClick={() => stepTo(1)}><ChevronRight /></button><button type="button" className="rf-soft" onClick={() => { setGuided(null); setSession(null) }}><Check /> Finish</button></div>
+      </div>}
+
+      <div className="rf-zoom"><button type="button" className="rf-icon" aria-label="Zoom in" onClick={() => api.current?.zoom(1.3)}><Plus /></button><button type="button" className="rf-icon" aria-label="Zoom out" onClick={() => api.current?.zoom(1 / 1.3)}><Minus /></button><button type="button" className="rf-icon" aria-label="Fit drawing" title="Fit drawing" onClick={() => api.current?.fit()}><Maximize2 /></button>{selection.length > 0 && <button type="button" className="rf-icon" aria-label="Fit selection" title="Fit selection" onClick={() => api.current?.fitSelection()}><ScanLine /></button>}</div>
+      <div className="rf-status" role="status">{saveError ? 'Unable to save sketches on this device' : pickA ? 'Tap the second line' : TOOL_HINT[tool]}</div>
+
+      {session && <Keypad key={session.title + (prefill?.n ?? 0)} title={session.title} subtitle={session.subtitle} status={session.status} currentMm={session.currentMm} unit={unit} onUnit={u => setPrefs({ ...prefs, unit: u })}
+        anchor={session.anchor} bounds={apiSize} error={kpError} onClearError={() => setKpError('')} initial={prefill?.text}
+        canNext={!!session.guided} onApply={applyKeypad} onCancel={() => { setSession(null); setKpError('') }}
+        onUnlockApply={session.unlock ? { label: session.unlock.label, run: (mm, u) => { const r = session.unlock!.run(mm, u); if (!r.ok) setKpError(r.message); else { commit(r.doc, r.note); setSession(null) } } } : null} />}
+
+      {panel === 'settings' && <Settings prefs={prefs} set={setPrefs} doc={doc} setType={t => commit({ ...doc, type: t })} onClose={() => setPanel('')} />}
+      {panel === 'summary' && <Summary doc={doc} unit={unit} onClose={() => setPanel('')} />}
+      {panel === 'history' && <History doc={doc} unit={unit} onClose={() => setPanel('')} onReuse={text => { setPrefill({ text, n: (prefill?.n ?? 0) + 1 }); say('Tap a dimension. The value is pre-filled.'); setPanel('') }} />}
+      {panel === 'types' && <TypePicker onPick={newSketch} onClose={() => setPanel('')} />}
+      {panel === 'wardrobe' && wardrobe?.kind === 'wardrobe' && <WardrobeViews w={wardrobe} unit={unit} onClose={() => setPanel('')} onEdit={(f, a) => { setPanel(''); const r = root.current?.getBoundingClientRect(); openFor(doc, { kind: f, id: wardrobe.id }, a && r ? { x: a.x - r.left, y: a.y - r.top } : null, false) }} />}
+      {panel === 'export' && <ExportPanel doc={doc} docs={docs} unit={unit} onClose={() => setPanel('')} onNotice={m => say(m)} />}
     </div>
-    <div className="rf-row">
-      <input aria-label="Sketch name" maxLength={55} value={name} onChange={e=>rename(e.target.value)}/>
-      <select aria-label="Saved sketches" value={active} onChange={e=>switchTo(+e.target.value)}>{sheetsList.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select>
-      <button aria-label="New sketch" onClick={()=>{const next=[...sheets,blank(sheets.length+1)];setSheets(next);switchTo(next.length-1,next)}}><Plus/><span className="rf-label">New</span></button>
-      <button aria-label="Delete sketch" onClick={removeSheet}><Trash2/></button>
-      <button aria-label="Print or save PDF" onClick={()=>{fit(edges);setTimeout(()=>window.print(),150)}}><Printer/></button>
-    </div>
-    <div className="rf-sheet">
-      <svg ref={canvas} onPointerDown={down} onPointerMove={motion} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel} onContextMenu={e=>e.preventDefault()}>
-        <defs><pattern id="draftDots" width={step} height={step} x={view.x} y={view.y} patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#365069"/></pattern></defs>
-        <rect width="100%" height="100%" fill="url(#draftDots)"/>
-        {all.map((edge,i)=>{
-          const a=screen(edge.a),b=screen(edge.b),lab=labelAt.get(i)
-          const isPreview=i>=edges.length
-          return <g key={i} data-edge={i} opacity={isPreview?.6:1}>
-            {lab&&lab.len>70&&<g stroke="#5f7d99" strokeWidth="1" opacity=".7">
-              <line x1={a.x+lab.nx*lab.off} y1={a.y+lab.ny*lab.off} x2={b.x+lab.nx*lab.off} y2={b.y+lab.ny*lab.off}/>
-              <line x1={a.x} y1={a.y} x2={a.x+lab.nx*(lab.off+6)} y2={a.y+lab.ny*(lab.off+6)}/>
-              <line x1={b.x} y1={b.y} x2={b.x+lab.nx*(lab.off+6)} y2={b.y+lab.ny*(lab.off+6)}/>
-            </g>}
-            <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="transparent" strokeWidth="40"/>
-            <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={i===editing?'#74e4ef':'#edf6ff'} strokeWidth={i===editing?4:2.5}/>
-            {[a,b].map((p,j)=><circle key={j} cx={p.x} cy={p.y} r="4" fill={i===editing?'#74e4ef':'#fff'}/>)}
-            {lab&&<g transform={`translate(${lab.x} ${lab.y}) rotate(${lab.rot})`}>
-              <rect x={-lab.w/2} y="-20" width={lab.w} height="40" rx="10" fill="transparent"/>
-              <rect x={-lab.w/2} y="-14" width={lab.w} height="28" rx="8" fill="#193148" stroke={i===editing?'#74e4ef':'none'}/>
-              <text y="5" textAnchor="middle" fontSize="14" fontWeight="600" fill={edge.locked?'#64e7fa':'#ffbd6f'}>{fmt(lengthOf(edge))}</text>
-            </g>}
-          </g>
-        })}
-      </svg>
-      {!edges.length&&!preview.length&&<div className="rf-empty"><b>Sketch to measure</b>Drag a rectangle or draw connected lines.<br/>Tap an edge to enter your laser reading.<br/><small>Apple Pencil draws · two fingers pan and zoom</small></div>}
-      <div className="rf-scale" aria-hidden="true"><i style={{width:barPx}}/>{fmt(barCm)}</div>
-      {penMode&&<div className="rf-pen"><PencilLine size={14}/> Pencil draws · fingers pan &amp; zoom</div>}
-      <div className="rf-zoom"><button aria-label="Zoom in" onClick={()=>zoom(1.3,centre())}><Plus/></button><button aria-label="Fit sketch" onClick={()=>fit(edges)}><Maximize/></button><button aria-label="Zoom out" onClick={()=>zoom(1/1.3,centre())}><Minus/></button></div>
-    </div>
-    <div className="rf-info" role="status">
-      <b>{name} · </b>
-      <div className="rf-main">{room?<strong>{roomMeasured?'':'≈ '}{trim(room.stats!.area/10000,2)} m² · {trim(room.stats!.perimeter/100,2)} m perimeter{room.stats!.rectangle&&` · ${fmt(room.bounds.width)} × ${fmt(room.bounds.depth)}`}</strong>:<span className="rf-dim">{edges.length?'No closed shape yet':'Nothing drawn yet'}</span>}</div>
-      <div className="rf-sub">{confirmed}/{edges.length} confirmed · <span>orange = estimated</span>{others.length>0&&<> · also: {others.slice(0,2).map((o,i)=><span className="rf-nowrap" key={i}>{i>0&&'; '}{describe(o)}</span>)}{others.length>2&&` +${others.length-2}`}</>}</div>
-      <div className="rf-sub rf-hint">{saveError?'Unable to save sketches on this device':loaded.notice||hint}</div>
-    </div>
-    <div className="rf-row rf-tools">{(Object.keys(tools) as Tool[]).map(t=>{
-      const Icon=tools[t]
-      return <button key={t} aria-pressed={tool===t} onClick={()=>setTool(t)}><Icon/>{t}</button>
-    })}</div>
-    {editing>=0&&edges[editing]&&<Modal className="rf-entry" title="Set length" subtitle={(edges[editing].locked?'Confirmed ':'Estimated ')+fmt(lengthOf(edges[editing]))} onClose={closeEditor}>
-      <form className="modal-body" onSubmit={e=>{e.preventDefault();apply()}}>
-        <div className="rf-value"><input autoFocus aria-label="Length" inputMode="none" placeholder="0" value={entry} onChange={e=>{setEntry(e.target.value);setEntryError('')}}/>
-          {Object.keys(units).map(u=><button type="button" key={u} aria-pressed={u===unit} onClick={()=>{setUnit(u as Unit);setEntry('');setEntryError('')}}>{u}</button>)}</div>
-        <div className="rf-pad">{'789456123.0⌫'.split('').map(c=><button type="button" key={c} onClick={()=>{setEntryError('');setEntry(c==='⌫'?entry.slice(0,-1):entry+c)}}>{c}</button>)}</div>
-        {entryError&&<p role="alert">{entryError}</p>}
-        <div className="rf-value"><button type="button" aria-label="Delete edge" onClick={()=>commit(edges.filter((_,i)=>i!==editing))}><Trash2 size={18}/></button>
-          {edges[editing].locked&&<button type="button" onClick={()=>commit(edges.map((e,i)=>i===editing?{...e,locked:false}:e))}>Unlock</button>}
-          {blockers.length>0&&<button type="button" onClick={()=>apply(blockers)}>Unlock {blockers.length>1?'them':'it'} and apply</button>}
-          <button className="primary-button" type="submit">Apply</button></div>
-      </form>
-    </Modal>}
-    {creating&&canCreate&&room&&<NewRoomModal initial={{width:room.bounds.width,depth:room.bounds.depth,name}} onCreate={onCreate} onClose={()=>setCreating(false)}/>}
+
+    {creating && !creating.ok && <Modal title="This room cannot be converted yet" onClose={() => setCreating(null)}><div className="modal-body"><p>{creating.reason}</p><p>Your sketch is safe and keeps every measurement.</p><button type="button" className="primary-button" onClick={() => setCreating(null)}>OK</button></div></Modal>}
+    {creating?.ok && !roomModal && <Modal title="Create a RoomForm room" onClose={() => setCreating(null)}><div className="modal-body">
+      <p><b>{creating.plan.name}</b>: {creating.plan.width} × {creating.plan.depth} cm, with {creating.plan.doors.length} door{creating.plan.doors.length === 1 ? '' : 's'}, {creating.plan.windows.length} window{creating.plan.windows.length === 1 ? '' : 's'} and {creating.plan.furniture.length} furniture box{creating.plan.furniture.length === 1 ? '' : 'es'} at their measured positions.</p>
+      {creating.plan.skipped.length > 0 && <p className="rf-warn">Not carried over: {creating.plan.skipped.join('; ')}. They stay in the sketch.</p>}
+      <p className="rf-note">Furniture arrives as plain boxes with the measured sizes. Nothing is swapped for a different preset.</p>
+      <button type="button" className="primary-button" onClick={() => setRoomModal(true)}>Continue</button></div></Modal>}
+    {creating?.ok && roomModal && <NewRoomModal initial={{ width: creating.plan.width, depth: creating.plan.depth, name: creating.plan.name }} onClose={() => { setRoomModal(false); setCreating(null) }}
+      onCreate={(n, t, d) => { const plan = creating.plan; const r = onCreate(n, t, d, { doors: plan.doors, windows: plan.windows, furniture: plan.furniture }); if (!r) { setRoomModal(false); setCreating(null) } return r }} />}
+    {notice && <Toast message={notice.text} tone={notice.tone === 'error' ? 'error' : 'info'} onClose={() => setNotice(null)} />}
     {dialogs.element}
   </div>
 }

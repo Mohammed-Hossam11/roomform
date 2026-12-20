@@ -8,7 +8,7 @@ import { clone, onMediaChange } from './compat'
 import { AppErrorBoundary } from './ErrorBoundary'
 import Home from './Home'
 import { OnboardingTour, SPLASH_THIS_LOAD, WelcomeInvite, WelcomeSplash, readOnboarding, writeOnboarding, type OnboardingStatus } from './Onboarding'
-import { activeLayout, activeRoom, catalog, catalogEntry, presetKey, CATEGORIES, frameColors, isMirrorKind, lugoColors, lugoFabrics, mirrorDepth, mirrorSpecs, woodFinishes, type LugoFabric, type MirrorMount, createRoom, defaultAppearance, floorPresets, freshCopy, gamingPresets, isOutdoorKind, loadStudio, newFurniture, normalizeProject, normalizeStudio, palette, ROOM_LIMITS, rugColors, saveStudio, uid, wallPresets, type FloorMaterial, type Furniture, type FurnitureKind, type Material, type Project, type RoomType, type Studio, type WallName, type WallType } from './model'
+import { activeLayout, activeRoom, catalog, catalogEntry, presetKey, CATEGORIES, frameColors, isMirrorKind, lugoColors, lugoFabrics, mirrorDepth, mirrorSpecs, woodFinishes, type LugoFabric, type MirrorMount, createRoom, defaultAppearance, floorPresets, freshCopy, gamingPresets, isOutdoorKind, loadStudio, newFurniture, normalizeProject, normalizeStudio, palette, ROOM_LIMITS, rugColors, saveStudio, uid, wallPresets, type FloorMaterial, type Furniture, type FurnitureKind, type Material, type Door, type WindowSpec, type Project, type RoomType, type Studio, type WallName, type WallType } from './model'
 import { topOf, attachedTo, hostOf, canSupport, clampInside, doorBlocked, isLShape, lArm, findSupport, followSupport, isEligibleSupport, mountNearest, mountOnWall, nextWall, wallFrame, fitOpenings, inside, isSolid, openingIssues, overlaps, placeNear, resizeRoom, warnings } from './geometry'
 import { generateIdeas } from './generator'
 import { isComplexKind, type Resolved } from './placement'
@@ -489,8 +489,9 @@ export default function App() {
   const generate=()=>{const result=generateIdeas(project);if(result.layouts.length)update(d=>{d.layouts.push(...result.layouts);d.activeLayoutId=result.layouts[0].id});setSelectedId(null);setNotice(result.error??`Created ${result.layouts.length} distinct layout ideas.`)}
   // ---- rooms
   const openRoom=(id:string)=>{setStudio(s=>({...s,activeRoomId:id}));setRoomsOpen(false);setHome(false);setView('2d')}
-  const createNewRoom=(name:string,type:RoomType,dims:Project['room'])=>{
+  const createNewRoom=(name:string,type:RoomType,dims:Project['room'],extra?:{doors:Door[];windows:WindowSpec[];furniture:Furniture[]})=>{
     const room=createRoom(name,type,dims)
+    if(extra){if(extra.doors.length||extra.windows.length){room.doors=extra.doors;room.windows=extra.windows}if(extra.furniture.length)room.layouts[0].furniture=extra.furniture}
     setStudio(s=>({...s,rooms:isNew?[room]:[...s.rooms,room],activeRoomId:room.id,updatedAt:Date.now()}))
     setIsNew(false);setHome(false);setRoomsOpen(false);setView('2d');setNotice(`Created “${name}”. Your other rooms are unchanged.`);return null
   }
@@ -685,8 +686,8 @@ export default function App() {
   const floor=layout.appearance.floor, floorKind=floorPresets[floor.material].kind
   const currentWallColor=layout.appearance.walls[wallTarget]
   if(drafting)return <AppErrorBoundary onRecover={()=>setDrafting(false)}><Suspense fallback={<div className="view-loading">Opening Draft…</div>}>
-    <Draft onBack={()=>setDrafting(false)} onCreate={(name,type,dims)=>{
-      const error=createNewRoom(name,type,dims)
+    <Draft onBack={()=>setDrafting(false)} onCreate={(name,type,dims,extra)=>{
+      const error=createNewRoom(name,type,dims,extra)
       if(!error)setDrafting(false)
       return error
     }}/>
