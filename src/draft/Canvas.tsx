@@ -9,7 +9,7 @@ import ObjectLabels from './ObjectLabels'
 import type { InputMode, Prefs } from './store'
 import { PICK_TOOLS, TOOL_HINT, type Tool } from './tools'
 
-export type CanvasApi = { fit(): void; fitSelection(): void; zoom(ratio: number): void; reveal(p: Point, bottomInset?: number, rightInset?: number): void; toScreen(p: Point): Point; size(): { w: number; h: number } }
+export type CanvasApi = { fit(): void; fitSelection(): void; zoom(ratio: number): void; reveal(p: Point, overlay: DOMRect, bottomDock: boolean): void }
 export type CanvasProps = {
   doc: Doc; selection: string[]; tool: Tool; prefs: Prefs; unit: Unit; multi: boolean; handles: boolean
   highlight: string | null; editingKey: string | null; polyOpen: boolean
@@ -84,12 +84,26 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     fit: () => { moved.current = false; fitPoints(allPts(docRef.current)) },
     fitSelection: () => { const ids = new Set(pRef.current.selection); const pts = docRef.current.entities.filter(e => ids.has(e.id)).flatMap(entityPoints); fitPoints(pts.length ? pts : allPts(docRef.current)) },
     zoom: (r: number) => { const e = el.current!; zoomAt(r, { x: e.clientWidth / 2, y: e.clientHeight / 2 }) },
-    reveal: (q: Point, inset = 0, right = 0) => {
-      const e = el.current!, s = toScreen(q), m = 90, bottom = e.clientHeight - inset - 50, rmax = e.clientWidth - right - 60
-      if (s.x < m || s.y < m + 40 || s.x > rmax || s.y > bottom) { const v = viewRef.current; moved.current = true; setView({ ...v, x: v.x + (right ? (m + rmax) / 2 : e.clientWidth / 2) - s.x, y: v.y + (inset ? (m + 40 + bottom) / 2 - s.y : e.clientHeight / 2 - s.y) }) }
+    reveal: (point, overlay, bottomDock) => {
+      const canvas = el.current?.getBoundingClientRect()
+      if (!canvas?.width || !canvas.height) return
+      const s = toScreen(point), margin = 32
+      let x = Math.max(margin, Math.min(canvas.width - margin, s.x))
+      let y = Math.max(margin, Math.min(canvas.height - margin, s.y))
+      const left = overlay.left - canvas.left - margin, right = overlay.right - canvas.left + margin
+      const top = overlay.top - canvas.top - margin, bottom = overlay.bottom - canvas.top + margin
+      // Keep the measured point just clear of the keypad without recentering the drawing.
+      if (x > left && x < right && y > top && y < bottom) {
+        if (bottomDock) y = Math.max(margin, top)
+        else if (left >= margin) x = left
+        else if (right <= canvas.width - margin) x = right
+      }
+      if (x !== s.x || y !== s.y) {
+        const v = viewRef.current
+        moved.current = true
+        setView({ ...v, x: v.x + x - s.x, y: v.y + y - s.y })
+      }
     },
-    toScreen: (q: Point) => toScreen(q),
-    size: () => ({ w: el.current?.clientWidth ?? 0, h: el.current?.clientHeight ?? 0 }),
   }))
 
   /* ---------- sizing: frame once, keep the user's view afterwards ---------- */

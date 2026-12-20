@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from 'react'
 import { Delete, X, ChevronsRight } from 'lucide-react'
 import { formatMm, parseMm, type Unit } from './model'
 
 export type KeypadProps = {
   title: string; subtitle: string; status: 'confirmed' | 'estimated' | 'derived' | 'conflict'
   currentMm: number | null; unit: Unit; onUnit: (u: Unit) => void
-  anchor: { x: number; y: number } | null; bounds: { w: number; h: number }
   error: string; onClearError: () => void
   onApply: (mm: number, unit: Unit, next: boolean) => void; onCancel: () => void
   canNext?: boolean; onUnlockApply?: { label: string; run: (mm: number, unit: Unit) => void } | null
@@ -18,15 +17,6 @@ export default function Keypad(p: KeypadProps) {
   const [value, setValue] = useState(p.initial ?? '')
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
   const panel = useRef<HTMLDivElement>(null)
-  const phone = p.bounds.w < 600
-  const W = 292, H = 430
-  const place = () => {
-    if (pos) return { left: Math.max(4, Math.min(p.bounds.w - W - 4, pos.x)), top: Math.max(4, Math.min(p.bounds.h - 200, pos.y)) }
-    // docked to the screen edge away from the edited label, so the selected edge stays visible
-    const a = p.anchor ?? { x: p.bounds.w / 2, y: p.bounds.h / 2 }
-    const left = a.x > p.bounds.w - W - 90 ? 84 : p.bounds.w - W - 12
-    return { left: Math.max(6, left), top: Math.max(6, Math.min(70, p.bounds.h - Math.min(H, p.bounds.h - 12) - 6)) }
-  }
   const reused = useRef(!!p.initial)
   const type = (c: string) => {
     p.onClearError()
@@ -60,18 +50,24 @@ export default function Keypad(p: KeypadProps) {
     return () => window.removeEventListener('keydown', key)
   })
   const drag = useRef<{ dx: number; dy: number } | null>(null)
+  useEffect(() => {
+    const orientation = matchMedia('(orientation: portrait)')
+    const reset = () => { drag.current = null; setPos(null) }
+    orientation.addEventListener('change', reset)
+    return () => orientation.removeEventListener('change', reset)
+  }, [])
   const startDrag = (e: RPointerEvent) => {
-    if ((e.target as HTMLElement).closest('button')) return
+    if (matchMedia('(orientation: portrait)').matches || (e.target as HTMLElement).closest('button')) return
     const r = panel.current!.getBoundingClientRect(), host = panel.current!.parentElement!.getBoundingClientRect()
     drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top }; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
     setPos({ x: r.left - host.left, y: r.top - host.top })
   }
   const moveDrag = (e: RPointerEvent) => { if (!drag.current) return; const host = panel.current!.parentElement!.getBoundingClientRect(); setPos({ x: e.clientX - host.left - drag.current.dx, y: e.clientY - host.top - drag.current.dy }) }
   const err = p.error || localError
-  const style = phone ? undefined : place()
+  const style = pos ? { '--kp-x': `${pos.x}px`, '--kp-y': `${pos.y}px` } as CSSProperties : undefined
   const preview = parseMm(value, p.unit)
-  return <div ref={panel} className={`rf-keypad ${phone ? 'sheet' : ''}`} style={style} role="dialog" aria-label={p.title}>
-    <div className="rf-kp-head" onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null }}>
+  return <div ref={panel} className={`rf-keypad${pos ? ' moved' : ''}`} style={style} role="dialog" aria-label={p.title}>
+    <div className="rf-kp-head" onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null }} onPointerCancel={() => { drag.current = null }}>
       <div><b>{p.title}</b><small><i className={`dot ${p.status}`} />{p.subtitle}</small></div>
       <button type="button" aria-label="Cancel" className="rf-icon" onClick={p.onCancel}><X /></button>
     </div>

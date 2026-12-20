@@ -64,7 +64,7 @@ export function History({ doc, unit, onReuse, onClose }: { doc: Doc; unit: Unit;
   const list = [...(doc.history ?? [])].reverse().slice(0, 30)
   return <Sheet title="Measurement history" onClose={onClose}>
     {!list.length && <p className="rf-note">Values you apply appear here, so you can reuse a reading for a similar edge.</p>}
-    {list.map((h, i) => <div className="rf-hist" key={i}><div><b>{formatMm(h.mm, h.unit)} {h.unit}</b><small>{h.label}</small></div><button type="button" className="rf-soft" onClick={() => onReuse(formatMm(h.mm, unit), unit)}>Reuse</button></div>)}
+    {list.map((h, i) => <div className="rf-hist" key={i}><div><b>{formatMm(h.mm, h.unit)} {h.unit}</b><small>{h.label.replace(/ (?:â€”|—) (edge )?/g, (_, edge) => edge ? ' — Edge ' : ' — ')}</small></div><button type="button" className="rf-soft" onClick={() => onReuse(formatMm(h.mm, unit), unit)}>Reuse</button></div>)}
   </Sheet>
 }
 

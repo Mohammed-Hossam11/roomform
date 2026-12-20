@@ -73,17 +73,17 @@ export type Measurable = { key: string; target: Target; entity: string; label: s
 const cm1 = (v: number) => tidy(v)
 export function measurables(doc: Doc): Measurable[] {
   const out: Measurable[] = []
-  const push = (target: Target, entity: Entity, label: string, cm: number, m: Meas | null | undefined) => out.push({ key: JSON.stringify(target), target, entity: entity.id, label: `${entity.name} â€” ${label}`, cm: cm1(cm), status: m ? 'confirmed' : 'estimated', mm: m ? m.mm : null })
+  const push = (target: Target, entity: Entity, label: string, cm: number, m: Meas | null | undefined) => out.push({ key: JSON.stringify(target), target, entity: entity.id, label: `${entity.name} — ${label}`, cm: cm1(cm), status: m ? 'confirmed' : 'estimated', mm: m ? m.mm : null })
   for (const e of doc.entities) {
     if (e.kind === 'rect') { push({ kind: 'rectW', id: e.id }, e, 'width', e.w, e.mw); push({ kind: 'rectD', id: e.id }, e, 'depth', e.d, e.md) }
     else if (e.kind === 'wardrobe') { push({ kind: 'wardW', id: e.id }, e, 'width', e.w, e.mw); push({ kind: 'wardD', id: e.id }, e, 'depth', e.d, e.md); push({ kind: 'wardH', id: e.id }, e, 'height', e.h, e.mh); push({ kind: 'wardUpper', id: e.id }, e, 'upper storage height', e.upperH, e.mu) }
     else if (e.kind === 'circle' || e.kind==='arc') { push({ kind: 'circR', id: e.id }, e, 'radius', e.r, e.mr);push({kind:'circD',id:e.id},e,'diameter',e.r*2,e.mr?{...e.mr,mm:e.mr.mm*2}:null) }
-    else if (e.kind === 'poly') e.pts.forEach((p, i) => { if (!e.closed && i === e.pts.length - 1) return; const q = e.pts[(i + 1) % e.pts.length]; push({ kind: 'polyEdge', id: e.id, index: i }, e, `edge ${i + 1}`, Math.hypot(q.x - p.x, q.y - p.y), e.me[i]) })
+    else if (e.kind === 'poly') e.pts.forEach((p, i) => { if (!e.closed && i === e.pts.length - 1) return; const q = e.pts[(i + 1) % e.pts.length]; push({ kind: 'polyEdge', id: e.id, index: i }, e, `Edge ${i + 1}`, Math.hypot(q.x - p.x, q.y - p.y), e.me[i]) })
     else if (e.kind === 'door' || e.kind === 'window') { push({ kind: 'opOffset', id: e.id }, e, 'distance from corner', e.offset, e.mo); push({ kind: 'opWidth', id: e.id }, e, 'width', e.width, e.mwid);push({kind:'opHeight',id:e.id},e,'height',e.height,null);push({kind:'opRemain',id:e.id},e,'remaining wall',openingRemain(doc,e),null);if(e.kind==='window')push({kind:'opSill',id:e.id},e,'sill height',e.sill,null) }
   }
   for (const e of doc.entities) {
     const off = e.role === 'cutout' && e.parent ? cutoutOffsets(doc, e) : null
-    if (off) for (const side of ['left', 'right', 'rear', 'front'] as const) { const m = e.co?.[side]; out.push({ key: JSON.stringify({ kind: 'cutout', id: e.id, side }), target: { kind: 'cutout', id: e.id, side }, entity: e.id, label: `${e.name} â€” ${side} offset`, cm: cm1(off[side]), status: cutoutStatus(e, side), mm: m ? m.mm : null }) }
+    if (off) for (const side of ['left', 'right', 'rear', 'front'] as const) { const m = e.co?.[side]; out.push({ key: JSON.stringify({ kind: 'cutout', id: e.id, side }), target: { kind: 'cutout', id: e.id, side }, entity: e.id, label: `${e.name} — ${side} offset`, cm: cm1(off[side]), status: cutoutStatus(e, side), mm: m ? m.mm : null }) }
   }
   for (const d of doc.dims) { const v = evalDim(doc, d); if (v) out.push({ key: JSON.stringify({ kind: 'dim', id: d.id }), target: { kind: 'dim', id: d.id }, entity: d.a.id, label: d.label ?? 'Distance', cm: cm1(v.value), status: dimStatus(d, v.value), mm: d.meas ? d.meas.mm : null }) }
   return out
