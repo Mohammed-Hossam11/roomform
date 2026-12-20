@@ -1,5 +1,6 @@
 export type Point = { x:number; y:number }
-export type Edge = { a:Point; b:Point; locked?:boolean }
+/** `group` ties together the four edges of one drawn rectangle, so a wardrobe sharing a room corner stays a separate shape. */
+export type Edge = { a:Point; b:Point; locked?:boolean; group?:number }
 export const distance = (a:Point,b:Point)=>Math.hypot(b.x-a.x,b.y-a.y)
 export const lengthOf = ({a,b}:Edge)=>distance(a,b)
 const same = (a:Point,b:Point)=>distance(a,b)<1e-6
@@ -31,13 +32,13 @@ export function resize(edges:Edge[],index:number,cm:number):Edge[]|null{
     const moving=[edge.b]
     const has=(p:Point)=>moving.some(q=>same(p,q))
     for(let j=0;j<moving.length;j++)edges.forEach(({a,b,locked},i)=>{
-      if(i===index||(!locked&&a[axis]!==b[axis]))return
+      if(i===index||edges[i].group!==edge.group||(!locked&&a[axis]!==b[axis]))return
       if(same(a,moving[j])&&!has(b))moving.push(b)
       if(same(b,moving[j])&&!has(a))moving.push(a)
     })
     if(has(edge.a))return null
-    const move=(p:Point,original:Point)=>has(original)?{...p,[axis]:p[axis]+delta}:p
-    next=next.map((e,i)=>({...e,a:move(e.a,edges[i].a),b:move(e.b,edges[i].b)}))
+    const move=(p:Point,original:Point,i:number)=>edges[i].group===edge.group&&has(original)?{...p,[axis]:p[axis]+delta}:p
+    next=next.map((e,i)=>({...e,a:move(e.a,edges[i].a,i),b:move(e.b,edges[i].b,i)}))
   }
   if(next.some((e,i)=>lengthOf(e)<.099999 || (i!==index&&e.locked&&Math.abs(lengthOf(e)-lengthOf(edges[i]))>1e-6)))return null
   return tidy(next).map((e,i)=>i===index?{...e,locked:true}:e)
@@ -61,7 +62,7 @@ export type Shape={indices:number[];closed:boolean;length:number;bounds:ReturnTy
 export function shapesOf(edges:Edge[]):Shape[]{
   const parent=edges.map((_,i)=>i)
   const find=(i:number):number=>parent[i]===i?i:(parent[i]=find(parent[i]))
-  edges.forEach((e,i)=>{for(let j=0;j<i;j++){const f=edges[j];if([f.a,f.b].some(p=>same(p,e.a)||same(p,e.b)))parent[find(i)]=find(j)}})
+  edges.forEach((e,i)=>{for(let j=0;j<i;j++){const f=edges[j];if(f.group===e.group&&[f.a,f.b].some(p=>same(p,e.a)||same(p,e.b)))parent[find(i)]=find(j)}})
   const groups=new Map<number,number[]>()
   edges.forEach((_,i)=>{const r=find(i);groups.set(r,[...(groups.get(r)??[]),i])})
   return [...groups.values()].map(indices=>{

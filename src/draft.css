@@ -25,6 +25,7 @@
 .rf-dim{color:#7f9bb3}
 .rf-sub{font-size:12px;color:#a4bdd1;line-height:1.4;min-height:17px}
 .rf-sub span{color:#ffbd6f}
+.rf-sub .rf-nowrap{color:inherit;white-space:nowrap}
 .rf-hint{color:#ffcf99}
 .rf-tools{justify-content:center;padding-bottom:12px;border-bottom:0;border-top:1px solid #253b52}
 .rf-entry.modal{max-width:360px;color:#20382f}

@@ -63,3 +63,19 @@ test('unit conversion: 5.2 m, 520 cm and 5200 mm are one length',()=>{
  assert.equal(Math.round(3.205*f.m*10)/10,320.5)
  assert.equal(Math.round(3205*f.mm*10)/10,320.5)
 })
+
+test('a wardrobe drawn from a room corner stays a separate shape and never blocks the room',()=>{
+ const grouped=(edges,group)=>edges.map(e=>({...e,group}))
+ const room=grouped(resize(resize(box({x:0,y:0},{x:125,y:100}),0,520),1,320),1)
+ const wardrobe=grouped(box({x:0,y:0},{x:240,y:60}),2)          // shares the top-left vertex
+ const all=[...room,...wardrobe.map((e,i)=>i===0?{...e,locked:true}:e)]
+ const shapes=shapesOf(all)
+ assert.equal(shapes.length,2)
+ assert.equal(roomOf(shapes).stats.area,166400)
+ const wider=resize(all,0,500)                                  // room width 500 with a confirmed wardrobe
+ assert.ok(wider)
+ assert.equal(lengthOf(wider[0]),500)
+ assert.equal(lengthOf(wider[4]),240)
+ assert.deepEqual(wider[4].a,{x:0,y:0})
+ assert.equal(roomOf(shapesOf(wider)).stats.area,160000)
+})

@@ -2,6 +2,7 @@ import {useEffect,useRef,useState,type ComponentProps,type PointerEvent} from 'r
 import {ArrowLeft,Undo2,Redo2,Plus,Minus,Maximize,Printer,Trash2,Hand,RectangleHorizontal,Slash,MousePointer2,PencilLine} from 'lucide-react'
 import {Modal,useDialogs} from './ui'
 import {NewRoomModal} from './Rooms'
+import {ROOM_LIMITS} from './model'
 import {bounds,box,conflicts,distance,lengthOf,resize,shapesOf,roomOf,snap,type Edge,type Point,type Shape} from './draftGeometry'
 import './draft.css'
 
@@ -13,7 +14,11 @@ const num=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)
 const point=(p:any):Point|null=>num(p?.x)&&num(p?.y)?{x:p.x,y:p.y}:null
 function cleanEdge(e:any):Edge|null{
   const a=point(e?.a),b=point(e?.b)
-  return a&&b&&distance(a,b)>0?(e.locked===true?{a,b,locked:true}:{a,b}):null
+  if(!a||!b||!(distance(a,b)>0))return null
+  const edge:Edge={a,b}
+  if(e.locked===true)edge.locked=true
+  if(Number.isInteger(e.group))edge.group=e.group
+  return edge
 }
 /** Reads saved sketches. Anything unreadable is copied to a backup key first, never discarded. */
 function loadSheets():{sheets:Sheet[];persist:boolean;notice:string}{
@@ -211,7 +216,11 @@ export default function Draft({onBack,onCreate}:{onBack:()=>void;onCreate:Compon
     // While the Pencil is on the glass, a resting palm or finger must not turn the stroke into a pinch.
     if(e.pointerType==='touch'&&penDown.current)return
     try{e.currentTarget.setPointerCapture(e.pointerId)}catch{/* synthetic or already released pointer */}
-    if(e.pointerType==='pen'){penDown.current=true;setPenMode(true)}
+    if(e.pointerType==='pen'){
+      // A palm that landed before the Pencil must not turn the stroke into a pinch.
+      for(const [id,held] of pointers)if(held.type==='touch')pointers.delete(id)
+      drag.current=null;penDown.current=true;setPenMode(true)
+    }
     const p=local(e)
     pointers.set(e.pointerId,{pointer:p,type:e.pointerType})
     setPreview([])
@@ -254,7 +263,8 @@ export default function Draft({onBack,onCreate}:{onBack:()=>void;onCreate:Compon
     }else if(!d.panning){
       const added=shapeTo(d,local(e))
       if(added.every(edge=>lengthOf(edge)>=.1)){
-        commit([...edges,...added])
+        const group=tool==='Rectangle'?Math.max(0,...edges.map(e=>e.group??0))+1:undefined
+        commit([...edges,...(group?added.map(e=>({...e,group})):added)])
         if(tool==='Rectangle')setTool('Measure')
       }
     }
@@ -311,7 +321,8 @@ export default function Draft({onBack,onCreate}:{onBack:()=>void;onCreate:Compon
     const hx=cos*w/2+sin*14,hy=sin*w/2+cos*14
     for(const off of [24,58,92]){
       const x=m.x+nx*off,y=m.y+ny*off
-      if(!placed.some(q=>Math.abs(q.x-x)<q.hx+hx+3&&Math.abs(q.y-y)<q.hy+hy+3)){
+      const onScreen=!canvas.current||(x-hx>=0&&x+hx<=canvas.current.clientWidth&&y-hy>=0&&y+hy<=canvas.current.clientHeight)
+      if(onScreen&&!placed.some(q=>Math.abs(q.x-x)<q.hx+hx+3&&Math.abs(q.y-y)<q.hy+hy+3)){
         placed.push({x,y,hx,hy});labelAt.set(i,{x,y,rot,w,off,nx,ny,len});return
       }
     }
@@ -326,7 +337,9 @@ export default function Draft({onBack,onCreate}:{onBack:()=>void;onCreate:Compon
   /* ---------- summary text ---------- */
   const others=shapes.filter(s=>s!==room)
   const describe=(s:Shape)=>s.stats?`${fmt(s.bounds.width)} × ${fmt(s.bounds.depth)}${s.stats.rectangle?'':' outline'}, ${trim(s.stats.area/10000,2)} m²`:`open run ${fmt(s.length)}`
-  const hint=!edges.length?'':!room?'Close a shape to see its area.':!room.stats!.rectangle?'RoomForm rooms are rectangular. This outline is measured, but it cannot become a room.':!room.stats!.ready?'Confirm the width and depth to create a room.':''
+  const fitsRoom=!!room&&[room.bounds.width,room.bounds.depth].every(v=>v>=ROOM_LIMITS.min&&v<=ROOM_LIMITS.max)
+  const canCreate=!!room?.stats?.ready&&fitsRoom
+  const hint=!edges.length?'':!room?'Close a shape to see its area.':!room.stats!.rectangle?'RoomForm rooms are rectangular. This outline is measured, but it cannot become a room.':!room.stats!.ready?'Confirm the width and depth to create a room.':!fitsRoom?`RoomForm rooms are ${ROOM_LIMITS.min/100} m to ${ROOM_LIMITS.max/100} m on each side, so this shape cannot become a room.`:''
   const roomMeasured=!!room&&(room.stats!.ready||room.indices.every(i=>edges[i].locked))
   const sheetsList=sheets
 
@@ -337,7 +350,7 @@ export default function Draft({onBack,onCreate}:{onBack:()=>void;onCreate:Compon
       <button aria-label="Undo" disabled={!past.length} onClick={undo}><Undo2/></button>
       <button aria-label="Redo" disabled={!future.length} onClick={redo}><Redo2/></button>
       <select aria-label="Measurement units" value={unit} onChange={e=>setUnit(e.target.value as Unit)}>{Object.keys(units).map(u=><option key={u}>{u}</option>)}</select>
-      <button className="rf-primary" disabled={!room?.stats?.ready} title={hint} onClick={()=>setCreating(true)}>Create room</button>
+      <button className="rf-primary" disabled={!canCreate} title={hint} onClick={()=>setCreating(true)}>Create room</button>
     </div>
     <div className="rf-row">
       <input aria-label="Sketch name" maxLength={55} value={name} onChange={e=>rename(e.target.value)}/>
@@ -378,7 +391,7 @@ export default function Draft({onBack,onCreate}:{onBack:()=>void;onCreate:Compon
     <div className="rf-info" role="status">
       <b>{name} · </b>
       <div className="rf-main">{room?<strong>{roomMeasured?'':'≈ '}{trim(room.stats!.area/10000,2)} m² · {trim(room.stats!.perimeter/100,2)} m perimeter{room.stats!.rectangle&&` · ${fmt(room.bounds.width)} × ${fmt(room.bounds.depth)}`}</strong>:<span className="rf-dim">{edges.length?'No closed shape yet':'Nothing drawn yet'}</span>}</div>
-      <div className="rf-sub">{confirmed}/{edges.length} confirmed · <span>orange = estimated</span>{others.length>0&&` · also: ${others.slice(0,2).map(describe).join('; ')}${others.length>2?` +${others.length-2}`:''}`}</div>
+      <div className="rf-sub">{confirmed}/{edges.length} confirmed · <span>orange = estimated</span>{others.length>0&&<> · also: {others.slice(0,2).map((o,i)=><span className="rf-nowrap" key={i}>{i>0&&'; '}{describe(o)}</span>)}{others.length>2&&` +${others.length-2}`}</>}</div>
       <div className="rf-sub rf-hint">{saveError?'Unable to save sketches on this device':loaded.notice||hint}</div>
     </div>
     <div className="rf-row rf-tools">{(Object.keys(tools) as Tool[]).map(t=>{
@@ -397,7 +410,7 @@ export default function Draft({onBack,onCreate}:{onBack:()=>void;onCreate:Compon
           <button className="primary-button" type="submit">Apply</button></div>
       </form>
     </Modal>}
-    {creating&&room?.stats?.ready&&<NewRoomModal initial={{width:room.bounds.width,depth:room.bounds.depth,name}} onCreate={onCreate} onClose={()=>setCreating(false)}/>}
+    {creating&&canCreate&&room&&<NewRoomModal initial={{width:room.bounds.width,depth:room.bounds.depth,name}} onCreate={onCreate} onClose={()=>setCreating(false)}/>}
     {dialogs.element}
   </div>
 }
