@@ -21,3 +21,9 @@ html[data-walk-immersive] :is(.topbar, .sidebar, .sheet-backdrop, .mobile-toolba
   .three-stage[data-immersive] .walk-stick { bottom: calc(166px + env(safe-area-inset-bottom)); }
 }
 @media (pointer: coarse) { .three-stage .immersive-button { min-height: 44px; } }
+
+/* With the 3D edit bar open the view controls move up, and the joystick moves with them. */
+@media (max-width: 820px) { .main-area:has(.bar3d) .three-stage .walk-stick { bottom: 190px; } }
+@media (max-width: 360px) { .main-area:has(.bar3d) .three-stage :is(.walk-stick, .walk-hint) { display: none; } }
+/* Phones: the walking hint goes under the wall-view buttons. */
+@media (max-width: 500px) { .three-stage .view-hint.walk-hint { top: 62px; } }

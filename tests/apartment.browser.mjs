@@ -186,7 +186,7 @@ export async function walkthrough(p, tag, snap) {
   await check(tag + ' shared wall beside the door blocks (no hole in the wall)', async () => { await look(p, [680, 490], [900, 490]); await walkKey(p); const [x] = await feet(p); assert.ok(x < 796, 'x=' + x) })
   await check(tag + ' shared top stretch blocks', async () => { await look(p, [600, 390], [600, 0]); await walkKey(p); const [, y] = await feet(p); assert.ok(y > 304 && y < 390, 'y=' + y) })
   await press(p, 'Open door'); await p.waitForTimeout(1200)
-  await look(p, [640, 405], [900, 405]); await walkKey(p, 900); await snap('08-walking-through-door')
+  await look(p, [640, 405], [900, 405]); await walkKey(p, 250); await snap('08-walking-through-door')
   await check(tag + ' keyboard walk room 1 -> door -> room 2', async () => { await walkKey(p); const at = await feet(p); assert.ok(at[0] > 840 && inPoly(at, N2), String(at)) })
   await look(p, [960, 470], [500, 40]); await snap('09-first-person-room-two')
   await check(tag + ' joystick walk room 2 -> door -> room 1 and back', async () => {
