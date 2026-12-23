@@ -242,3 +242,8 @@ html.roomform-draft-open,html.roomform-draft-open body{overflow:hidden;overscrol
 .rf-opening-info{top:auto;left:50%;bottom:30px;transform:translateX(-50%);width:max-content;justify-content:center}
 @media(max-width:899px){.rf-opening-info{bottom:100px}.rf-stage[data-survey] .rf-palette{display:none}}
 .rf-palette{z-index:10}
+/* Notices never take taps meant for the tools under them, and the bottom actions step above them. */
+.rf-draft .toast{pointer-events:none}.rf-draft .toast button{pointer-events:auto}
+/* Wide screens: top right is free canvas; with the keypad docked there, use the bottom left instead. */
+@media(min-width:900px){.rf-draft .toast{left:auto;right:12px;top:118px;bottom:auto;transform:none;animation:none;max-width:300px}.rf-draft .rf-stage[data-keypad]~.toast{right:auto;left:84px;top:auto;bottom:44px}}
+@media(max-width:899px){.rf-draft .toast{bottom:auto;top:calc(64px + env(safe-area-inset-top))}}

@@ -272,7 +272,7 @@ export function docToSvg(doc: Doc, o: ExportOptions): { svg: string; width: numb
     } else if (e.kind === 'text') {
       const size=Math.max(e.size,mm(1.8))
       const color=e.color&&/^#[\da-f]{6}$/i.test(e.color)?e.color:undefined
-      const rows=e.text.split('\n').map((row,i)=>txt(e.at.x,e.at.y+i*size*1.25,row,size,{anchor:e.align,fill:color,bold:e.bold})).join('')
+      const rows=e.text.split('\n').map((row,i)=>txt(e.at.x,e.at.y+i*size*1.25,row,size,{anchor:e.align??'start',fill:color,bold:e.bold})).join('')
       out.push(e.rotation?`<g transform="rotate(${e.rotation} ${f(e.at.x)} ${f(e.at.y)})">${rows}</g>`:rows)
     } else {
       for (const p of openingPrims(doc, e)) {
@@ -525,7 +525,8 @@ function parseEntity(raw: unknown, used: Set<string>): { e: Entity | null; why?:
       const me: (Meas | null)[] = ps.map((_, i) => Array.isArray(raw.me) ? parseMeas(raw.me[i]) : null)
       const fillets=Array.isArray(raw.fillets)?raw.fillets.filter(isRec).flatMap(f=>{const center=parsePoint(f.center),radius=reqNum(f.radius,.001);return center&&radius!==null&&Array.isArray(f.segments)&&f.segments.every(i=>Number.isInteger(i)&&i>=0&&i<ps.length)?[{center,radius,segments:f.segments as number[]}]:[]}):undefined
       const pendingReadings=isRec(raw.pendingReadings)?Object.fromEntries(Object.entries(raw.pendingReadings).flatMap(([i,m])=>{const v=parseMeas(m);return v&&Number.isInteger(+i)&&+i>=0&&+i<ps.length?[[i,v]]:[]})):undefined
-      e = { ...base, kind: 'poly', pts: ps, closed, me, ...(fillets?{fillets}:{}),...(pendingReadings?{pendingReadings}:{}), ...(reqNum(raw.h, 0) !== null ? { h: reqNum(raw.h, 0) as number } : {}), ...(reqNum(raw.thickness, 0) !== null ? { thickness: reqNum(raw.thickness, 0) as number } : {}) }
+      const angles=isRec(raw.angles)?Object.fromEntries(Object.entries(raw.angles).flatMap(([i,v])=>typeof v==='number'&&Number.isFinite(v)&&Number.isInteger(+i)&&+i>=0&&+i<ps.length?[[i,v]]:[])):undefined
+      e = { ...base, kind: 'poly', pts: ps, closed, me, ...(angles&&Object.keys(angles).length?{angles}:{}), ...(fillets?{fillets}:{}),...(pendingReadings?{pendingReadings}:{}), ...(reqNum(raw.h, 0) !== null ? { h: reqNum(raw.h, 0) as number } : {}), ...(reqNum(raw.thickness, 0) !== null ? { thickness: reqNum(raw.thickness, 0) as number } : {}) }
       break
     }
     case 'circle': {

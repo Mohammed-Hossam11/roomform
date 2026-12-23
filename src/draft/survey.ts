@@ -23,6 +23,15 @@ function walls(p: Poly, me: (Meas | null)[], angles: Record<number, number>): Wa
     return { len: Math.hypot(b.x - a.x, b.y - a.y), heading, fixed: me[i] ? me[i]!.mm / 10 : null, turnable: entered === undefined && !isAxis(heading) }
   })
 }
+/** Entered angles are keyed by wall number, so an edit that renumbers or turns walls makes them stale. */
+function current(p: Poly): Record<number, number> {
+  return Object.fromEntries(Object.entries(p.angles ?? {}).filter(([i, degrees]) => {
+    const a = p.pts[+i], b = p.pts[(+i + 1) % p.pts.length]
+    if (!a) return false
+    const off = Math.atan2(b.y - a.y, b.x - a.x) - degrees * RAD
+    return Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) < .5 * RAD
+  }))
+}
 export const hasAngledWalls = (p: Poly) => walls(p, p.me, {}).some(w => !isAxis(w.heading))
 
 /** Solve a*x = b for a symmetric 2x2 matrix, tolerating rank 1 (all free walls parallel). */
@@ -81,7 +90,7 @@ const solve = (p: Poly, me: (Meas | null)[], angles: Record<number, number>) => 
 export function derivedWalls(p: Poly): Set<number> {
   const out = new Set<number>()
   if (!p.closed || !p.me.some(Boolean)) return out
-  const list = walls(p, p.me, p.angles ?? {})
+  const list = walls(p, p.me, current(p))
   if (list.some(w => w.turnable)) return out
   const free = list.map((_, i) => i).filter(i => list[i].fixed === null)
   for (const k of free) {
@@ -121,7 +130,7 @@ export function applyReading(doc: Doc, roomId: string, index: number, mm: number
   if (room.locked) return { ok: false, message: `${room.name} is locked. Unlock it to measure.`, ids: [room.id] }
   if (!(mm >= 10 && mm <= 1_000_000)) return { ok: false, message: 'Enter a wall length of at least 1 cm.', ids: [] }
   let me = room.pts.map((_, i) => i === index ? meas(mm, unit) : room.me[i] ?? null)
-  const angles = room.angles ?? {}
+  const angles = current(room)
   let pts = solve(room, me, angles)
   if (!pts) {
     const drop = blockers(room, me, angles, index)
@@ -137,14 +146,14 @@ export function applyReading(doc: Doc, roomId: string, index: number, mm: number
     }
   }
   const pending = { ...room.pendingReadings }; delete pending[index]
-  return commitPoints(doc, room, { ...room, pts, me, pendingReadings: pending, fillets: undefined })
+  return commitPoints(doc, room, { ...room, pts, me, angles: Object.keys(angles).length ? angles : undefined, pendingReadings: pending, fillets: undefined })
 }
 
 /** Set the true heading of a slanted wall, in degrees clockwise from the plan's +x axis. */
 export function applyWallAngle(doc: Doc, roomId: string, index: number, degrees: number): Result {
   const room = doc.entities.find(e => e.id === roomId)
   if (!room || room.kind !== 'poly' || !room.closed || room.locked) return { ok: false, message: 'Choose an unlocked closed room.', ids: [] }
-  const angles = { ...room.angles, [index]: degrees }
+  const angles = { ...current(room), [index]: degrees }
   const pts = solve(room, room.me, angles)
   if (!pts) return { ok: false, message: 'That angle cannot close the outline with the confirmed lengths.', ids: [room.id] }
   return commitPoints(doc, room, { ...room, pts, angles, fillets: undefined })

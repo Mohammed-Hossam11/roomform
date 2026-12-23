@@ -1,3 +1,4 @@
+import { docToJson, parseDraftJson } from '../src/draft/exporter.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { recognize, applyStroke, defaultSmart } from '../src/draft/smart.ts'
@@ -110,4 +111,19 @@ test('quick measure: angled room closes with every confirmed length, then conver
   const plan = planRoom(doc, id)
   assert.ok(plan.ok, plan.reason)
   assert.equal(plan.plan.boundary.vertices.length, 5)
+})
+
+test('a wall angle stored against a wall that no longer has that heading is ignored', () => {
+  const room = newPoly([{ x: 0, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 300 }, { x: 0, y: 300 }], true, 'room', 'Room')
+  room.angles = { 0: 45 }
+  const doc = { ...newDoc('t', 'room'), entities: [room] }
+  const r = applyReading(doc, room.id, 0, 5000, 'cm')
+  assert.ok(r.ok, r.message)
+  const next = r.doc.entities[0]
+  assert.ok(Math.abs(next.pts[1].y - next.pts[0].y) < .01, 'wall 1 stays horizontal')
+  assert.equal(next.angles, undefined)
+  const kept = newPoly([{ x: 0, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 300 }, { x: 0, y: 300 }], true, 'room', 'Room')
+  kept.angles = { 0: 0 }
+  const back = parseDraftJson(docToJson([{ ...newDoc('t', 'room'), entities: [kept] }])).docs[0].entities[0]
+  assert.deepEqual(back.angles, { 0: 0 })
 })

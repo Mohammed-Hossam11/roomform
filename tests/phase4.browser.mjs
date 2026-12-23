@@ -9,7 +9,9 @@ import { newDoc, newPoly, newRect, meas } from '../src/draft/model.ts'
 import { newOpening } from '../src/draft/ops.ts'
 
 const base = process.env.ROOMFORM_TEST_URL ?? 'http://127.0.0.1:4173/roomform/'
-const shots = path.resolve('Roomform-Visual-Review/Draft-Phase-4')
+// ROOMFORM_SWAP=1 runs the drafting checks in Chromium and the 3D checks in WebKit.
+const swap = !!process.env.ROOMFORM_SWAP
+const shots = path.resolve(swap ? 'test-results/phase4-swapped' : 'Roomform-Visual-Review/Draft-Phase-4')
 await fs.mkdir(shots, { recursive: true })
 const webkitPath = process.env.ROOMFORM_WEBKIT_EXECUTABLE
 const gpu = { args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] }
@@ -48,6 +50,11 @@ const mode = (p, v) => p.getByLabel('Dimension visibility').selectOption(v)
 const type = async (p, value) => { for (const c of value) await p.locator('.rf-kp-grid').getByRole('button', { name: c === '.' ? 'Decimal point' : c, exact: true }).click() }
 const lengths = room => room.pts.map((a, i) => Math.hypot(room.pts[(i + 1) % room.pts.length].x - a.x, room.pts[(i + 1) % room.pts.length].y - a.y))
 
+/** The element's centre must receive the tap, even while a notice is on screen. */
+async function hittable(p, selector) {
+  const covered = await p.locator(selector).evaluateAll(list => list.filter(e => { const b = e.getBoundingClientRect(), hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2); return !e.contains(hit) }).map(e => e.textContent))
+  assert.deepEqual(covered, [], selector + ' is covered')
+}
 /** Draw one shaky continuous stroke through the given points (canvas pixels). */
 async function sketch(p, corners, during) {
   const box = await p.locator('.rf-svg').boundingBox()
@@ -77,8 +84,9 @@ async function layout(p, label) {
 
 const L = [[300, 170], [820, 166], [823, 360], [610, 366], [606, 570], [298, 566], [303, 178]]
 
-const wk = await webkit.launch(webkitPath ? { executablePath: webkitPath } : {})
-const cr = await chromium.launch(gpu)
+const webkitBrowser = await webkit.launch(webkitPath ? { executablePath: webkitPath } : {})
+const chromiumBrowser = await chromium.launch(gpu)
+const [wk, cr] = swap ? [chromiumBrowser, webkitBrowser] : [webkitBrowser, chromiumBrowser]
 try {
   /* ---------- 2D: sketch, measure, openings, dimensions ---------- */
   const a = await open(wk, 1194, 834)
@@ -89,6 +97,8 @@ try {
   let room = (await draft(p)).entities.find(e => e.role === 'room')
   assert.ok(room, 'a room was created'); assert.equal(room.pts.length, 6); assert.equal(room.closed, true)
   assert.ok(room.pts.every((q, i) => { const n = room.pts[(i + 1) % 6]; return q.x === n.x || q.y === n.y }), 'walls are square')
+  assert.ok(await p.locator('.toast').count(), 'the notice is showing')
+  await hittable(p, '.rf-quick')
   await shot(p, '03-smart-draw-snapped-outline'); ok('smart draw makes a square L room from one shaky stroke')
   await p.getByRole('button', { name: 'Undo', exact: true }).click(); assert.equal((await draft(p)).entities.length, 0)
   await p.getByRole('button', { name: 'Redo', exact: true }).click(); assert.equal((await draft(p)).entities.length, 1); ok('smart draw undo and redo')
@@ -139,20 +149,91 @@ try {
   await info.getByRole('button', { name: 'Hinge side' }).click(); await info.getByRole('button', { name: /^Opens/ }).click()
   const doorAfter = (await draft(p)).entities.find(e => e.kind === 'door')
   assert.notEqual(doorAfter.hinge, doorBefore.hinge); assert.notEqual(doorAfter.swing, doorBefore.swing); ok('door hinge and opening direction are editable')
+  await hittable(p, '.rf-opening-info button')
+  const plain = newPoly([{ x: 0, y: 0 }, { x: 520, y: 0 }, { x: 520, y: 320 }, { x: 0, y: 320 }], true, 'room', 'Plain room')
+  const narrow = await open(wk, 1194, 834, { docs: [{ ...newDoc('Door fit', 'room'), entities: [plain, { ...newOpening('door', plain.id, 0, 345, 520), offset: 300, width: 90 }] }] })
+  await enterDraft(narrow.page)
+  await narrow.page.getByRole('button', { name: 'Quick Measure', exact: true }).click(); await narrow.page.locator('.rf-keypad').waitFor()
+  await type(narrow.page, '100'); await narrow.page.locator('.rf-keypad').getByRole('button', { name: 'Apply', exact: true }).click()
+  await narrow.page.locator('.rf-keypad [role=alert]').waitFor()
+  assert.equal(await narrow.page.getByRole('button', { name: /Clear the conflicting|Unlock/ }).count(), 0, 'a wall too short for its door is not a reading conflict')
+  assert.equal((await draft(narrow.page)).entities[0].pts[1].x, 520)
+  await narrow.context.close(); ok('the unlock action appears only for real conflicts')
   await tool(p, 'Text'); await p.mouse.click(...await screen(p, room.pts[0].x + 80, room.pts[0].y + 80))
   await p.getByRole('dialog').locator('textarea').fill('غرفة النوم\nBedroom 1')
   await p.keyboard.press('Control+Enter')
   if (await p.getByRole('dialog').count()) await p.getByRole('dialog').getByRole('button', { name: /^(Add|Save|Apply|OK|Done)/ }).first().click()
   assert.ok((await draft(p)).entities.some(e => e.kind === 'text' && e.text === 'غرفة النوم\nBedroom 1'))
   await shot(p, '18-arabic-english-label'); ok('Arabic and English multiline label is stored intact')
+  await p.getByRole('button', { name: 'Export', exact: true }).first().click()
+  const drawing = p.getByRole('dialog').filter({ has: p.getByLabel('Drawing preview') })
+  await drawing.getByRole('radio', { name: 'SVG', exact: true }).click()
+  await p.waitForTimeout(600); await shot(p, '19-arabic-export-preview')
+  for (const format of ['SVG', 'PNG']) {
+    await drawing.getByRole('radio', { name: format, exact: true }).click(); await p.waitForTimeout(300)
+    const wait = p.waitForEvent('download')
+    await drawing.locator('.ex-go').click()
+    const file = path.join('test-results', 'arabic-export.' + format.toLowerCase())
+    await (await wait).saveAs(file)
+    const bytes = await fs.readFile(file)
+    if (format === 'SVG') { assert.ok(bytes.toString('utf8').includes('غرفة النوم')); assert.ok(bytes.toString('utf8').includes('Bedroom 1')) } else assert.ok(bytes.length > 5000)
+  }
+  ok('Arabic label exports to SVG and PNG')
   await a.context.close()
+
+  /* ---------- simulated Pencil, palm and fingers with Smart Draw ---------- */
+  const pen = await open(wk, 1024, 768)
+  const s2 = pen.page
+  await enterDraft(s2)
+  const svg = s2.locator('.rf-svg')
+  const emit = async (type, pointerType, pointerId, x, y) => { const b = await svg.boundingBox(); await svg.dispatchEvent(type, { pointerType, pointerId, clientX: b.x + x, clientY: b.y + y, button: 0, buttons: type === 'pointerup' ? 0 : 1, bubbles: true }) }
+  const corners = [[260, 180], [640, 178], [642, 460], [262, 462], [261, 188]]
+  const stroke = async (pointerType, id, during) => {
+    await emit('pointerdown', pointerType, id, ...corners[0])
+    for (let i = 1; i < corners.length; i++) {
+      for (let k = 1; k <= 10; k++) await emit('pointermove', pointerType, id, corners[i - 1][0] + (corners[i][0] - corners[i - 1][0]) * k / 10, corners[i - 1][1] + (corners[i][1] - corners[i - 1][1]) * k / 10)
+      if (i === 2 && during && await during() === 'stop') return
+    }
+    await emit('pointerup', pointerType, id, ...corners.at(-1))
+  }
+  const count = async () => (await draft(s2))?.entities.length ?? 0
+  const ink = () => s2.locator('.rf-ink').evaluateAll(n => n.map(e => e.getAttribute('points') || '').join(''))
+  await stroke('pen', 1, async () => { await emit('pointerdown', 'touch', 2, 800, 600); await emit('pointermove', 'touch', 2, 780, 560); await emit('pointerup', 'touch', 2, 780, 560) })
+  assert.equal(await count(), 1); assert.equal((await draft(s2)).entities[0].pts.length, 4); ok('pen stroke with a resting palm makes one room (simulated)')
+  await s2.getByRole('button', { name: 'Undo', exact: true }).click(); assert.equal(await count(), 0)
+  await s2.waitForTimeout(900)
+  const view = await svg.getAttribute('data-view')
+  await stroke('touch', 11, async () => {
+    await emit('pointerdown', 'touch', 12, 500, 500)
+    await emit('pointermove', 'touch', 12, 560, 560); await emit('pointermove', 'touch', 11, 600, 120)
+    await emit('pointerup', 'touch', 11, 600, 120); await emit('pointerup', 'touch', 12, 560, 560)
+    return 'stop'
+  })
+  assert.equal(await count(), 0, 'a second finger never leaves a wall behind'); assert.notEqual(await svg.getAttribute('data-view'), view); assert.equal(await ink(), ''); ok('second finger cancels the stroke and navigates (simulated)')
+  await stroke('pen', 21, async () => { await emit('pointercancel', 'pen', 21, 640, 320); return 'stop' })
+  assert.equal(await count(), 0); assert.equal(await ink(), ''); ok('pointer cancel discards the stroke (simulated)')
+  await s2.getByRole('button', { name: 'Smart Draw options' }).click()
+  await s2.locator('.rf-smart-panel label', { hasText: 'Pencil only' }).click()
+  await s2.getByRole('button', { name: 'Smart Draw options' }).click()
+  await s2.waitForTimeout(900)
+  await stroke('touch', 31); assert.equal(await count(), 0, 'Pencil-only ignores finger ink')
+  await stroke('pen', 32); assert.equal(await count(), 1); ok('Pencil-only mode draws with the pen only (simulated)')
+  await pen.context.close()
 
   for (const [w, h] of [[1024, 768], [1180, 820], [1366, 1024], [768, 1024], [820, 1180], [834, 1194], [1024, 1366], [390, 844], [320, 568], [1920, 1080]]) {
     const c = await open(wk, w, h, { docs: [d], touch: w < 1600 })
     await enterDraft(c.page); await layout(c.page, `${w}x${h}`)
     await c.page.getByRole('button', { name: 'Quick Measure', exact: true }).click(); await c.page.locator('.rf-keypad').waitFor()
+    await c.page.waitForTimeout(500)
     const pad = await c.page.locator('.rf-keypad').boundingBox()
     assert.ok(pad.x >= 0 && pad.y >= 0 && pad.x + pad.width <= w + 1 && pad.y + pad.height <= h + 1, `${w}x${h} keypad inside the screen`)
+    // Quick Measure frames the whole room clear of both panels.
+    const survey = await c.page.locator('.rf-survey').boundingBox()
+    if (w >= 768) for (const [x, y] of d.entities.find(e => e.role === 'room').pts.map(q => [q.x, q.y])) {
+      const [sx, sy] = await screen(c.page, x, y)
+      assert.ok(!(sx > pad.x && sx < pad.x + pad.width && sy > pad.y && sy < pad.y + pad.height), `${w}x${h}: corner under the keypad`)
+      assert.ok(!(sx > survey.x && sx < survey.x + survey.width && sy > survey.y && sy < survey.y + survey.height), `${w}x${h}: corner under Quick Measure`)
+    }
     if (w === 834) await shot(c.page, '09-ipad-portrait')
     if (w === 1024 && h === 768) await shot(c.page, '10-ipad-landscape-keypad')
     await c.context.close()
@@ -251,13 +332,32 @@ try {
   await add.click(); await p.waitForTimeout(800)
   if (await p.getByRole('button', { name: '3D', exact: true }).count()) await p.getByRole('button', { name: '3D', exact: true }).first().click()
   await p.locator('.three-stage canvas').waitFor(); await p.waitForTimeout(1500)
+  await p.getByRole('radio', { name: /Cutaway/ }).first().click(); await p.waitForTimeout(1200)
   await shot(p, '12-existing-bedroom-regression')
   const bedroom = (await stored(p, 'roomform-studio')).rooms.find(r => r.name.startsWith('My Actual Bedroom'))
   assert.equal(bedroom.room.width, 520); assert.equal(bedroom.room.depth, 320)
-  assert.ok(bedroom.doors.some(x => x.width === 90 && x.start === 368)); ok('My Actual Bedroom keeps 520 × 320, door 90 at 368')
+  const [door1] = bedroom.doors, [window1] = bedroom.windows
+  assert.deepEqual([door1.wall, door1.start, door1.width, 520 - door1.start - door1.width], ['top', 368, 90, 62])
+  assert.deepEqual([window1.wall, window1.start, window1.width, window1.sill, window1.height, window1.glassDoor], ['left', 141, 117, 0, 205, true])
+  const list = bedroom.layouts.find(l => l.id === bedroom.activeLayoutId).furniture
+  const centre = match => { const found = list.filter(match); assert.ok(found.length, 'assembly present'); return found.reduce((n, f) => n + f.x, 0) / found.length }
+  const order = [centre(f => f.part?.section === 'Desk 1 (left)'), centre(f => f.name === 'Bed 1 (left)' || f.part?.section === 'Bed 1 (left)'), centre(f => f.part?.section === 'Desk 2'), centre(f => f.name === 'Bed 2 (right)' || f.part?.section === 'Bed 2 (right)')]
+  assert.deepEqual([...order].sort((x, y) => x - y), order, 'bottom wall stays Desk - Bed - Desk - Bed: ' + order)
+  ok('My Actual Bedroom keeps its measurements, window and furniture order')
+  await p.getByRole('button', { name: 'Inside Room', exact: true }).click(); await p.waitForTimeout(900)
+  const eye = async () => JSON.parse(await p.locator('.three-stage canvas').getAttribute('data-cam')).p
+  for (let i = 0; i < 8; i++) {
+    const angle = i * Math.PI / 4
+    await p.evaluate(a => window.dispatchEvent(new CustomEvent('roomform:look', { detail: { pos: [0, 1.6, 0], target: [Math.cos(a) * 2, 1.4, Math.sin(a) * 2] } })), angle)
+    await p.waitForTimeout(150)
+    await p.keyboard.down('w'); await p.waitForTimeout(2500); await p.keyboard.up('w'); await p.waitForTimeout(150)
+    const [x, , z] = await eye()
+    assert.ok(Math.abs(x) <= 2.6 && Math.abs(z) <= 1.6, `walked out of the closed bedroom at heading ${i * 45}: ${x}, ${z}`)
+  }
+  ok('walking never leaves the closed bedroom in eight directions')
   await e.context.close()
   assert.deepEqual(errors, [], 'no console or page errors')
   console.log(`\n${passed.length} browser checks passed. Screenshots: ${shots}`)
 } finally {
-  await wk.close(); await cr.close()
+  await webkitBrowser.close(); await chromiumBrowser.close()
 }

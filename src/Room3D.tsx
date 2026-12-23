@@ -761,8 +761,8 @@ function wallPieces(L:number,H:number,holes:Hole[]){
   return pieces
 }
 /** A box whose texture follows room coordinates (construction finishes, columns). */
-function SurfaceBox({size,position,surface,opacity=1,rotation,onClick}:{size:[number,number,number];position:[number,number,number];surface:RawSurface;opacity?:number;rotation?:[number,number,number];onClick?:(e:ThreeEvent<MouseEvent>)=>void}) {
-  const geometry=useMemo(()=>worldUV(new THREE.BoxGeometry(...size),surface,new THREE.Matrix4().makeRotationY(rotation?.[1]??0).setPosition(...position)),[size[0],size[1],size[2],position[0],position[1],position[2],rotation?.[1],surface])
+function SurfaceBox({size,position,surface,opacity=1,rotation,onClick,round}:{round?:boolean;size:[number,number,number];position:[number,number,number];surface:RawSurface;opacity?:number;rotation?:[number,number,number];onClick?:(e:ThreeEvent<MouseEvent>)=>void}) {
+  const geometry=useMemo(()=>worldUV(round?new THREE.CylinderGeometry(Math.min(size[0],size[2])/2,Math.min(size[0],size[2])/2,size[1],32):new THREE.BoxGeometry(...size),surface,new THREE.Matrix4().makeRotationY(rotation?.[1]??0).setPosition(...position)),[size[0],size[1],size[2],position[0],position[1],position[2],rotation?.[1],surface,round])
   useEffect(()=>()=>geometry.dispose(),[geometry])
   return <mesh geometry={geometry} position={position} rotation={rotation} castShadow receiveShadow onClick={onClick}><meshStandardMaterial map={surfaceTexture(surface)} roughness={.95} transparent={opacity<1} opacity={opacity} depthWrite={opacity===1}/></mesh>
 }
@@ -961,7 +961,9 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
   const appearance=activeLayout(project).appearance, floor=appearance.floor
   const stage=stageOf(appearance.surface), raw=rawWall(appearance.surface), plain=appearance.surface==='paint'
   // Unfinished construction shows the building only: columns and internal walls stay, furniture waits.
-  const shownFurniture=stage==='unfinished'?furniture.filter(f=>f.structural):furniture
+  // Rooms generated before Phase 4 carry no structural flag; their round columns are still recognisable.
+  const isStructure=(f:Furniture)=>!!f.structural||f.model==='draft-round-column'
+  const shownFurniture=stage==='unfinished'?furniture.filter(isStructure):furniture
   const walls=useMemo(()=>solids(project,openDoors),[project.room,project.walls,project.doors,openDoors])
   const stick=useRef({x:0,y:0})
   const [speed,setSpeed]=useState<keyof typeof WALK_SPEEDS>(()=>{const v=localStorage.getItem('roomform-walk-speed');return v==='slow'||v==='fast'?v:'normal'})
@@ -1042,8 +1044,8 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
       {modelExport&&<CaptureModel onCapture={modelExport.capture}/>}
       {edit&&<EditorBridge edit={edit} project={project} furniture={furniture} apiRef={api}/>}
       {edit&&<Selection3D edit={edit} project={project} furniture={furniture} ceilingM={h} apiRef={api}/>}
-      {stage!=='finished'&&shownFurniture.filter(f=>f.structural).map(item=><group key={item.id} name={item.name}><SurfaceBox size={[m(item.width),m(item.height),m(item.depth)]} position={[m(item.x-W/2),m(item.height/2),m(item.y-D/2)]} rotation={[0,-item.rotation*Math.PI/180,0]} surface={stage==='plastered'?'cement':item.structural==='column'?'concrete':raw??'brick'}/></group>)}
-      {shownFurniture.filter(f=>stage==='finished'||!f.structural).map(item=><SceneFurniture key={item.id} item={item} roomWidth={W} roomDepth={D} sceneKey={sceneKey} supportHeight={topOf(activeLayout(project).furniture.find(f=>f.id===item.supportId)??{height:0} as Furniture)} hasMonitor={furniture.some(f=>f.kind==='monitor'&&f.supportId===item.id)} ceilingM={h} real={realLights.has(item.id)} onGrab={edit?.enabled?e=>{if(e.pointerType==='mouse'&&e.button!==0)return;if(selIds.has(item.id)&&edit.mode==='move'){e.stopPropagation();api.current?.begin(e,item)}}:undefined} onPick={edit?.enabled?e=>{if(e.delta>6)return;e.stopPropagation();edit.onPickItem(item.id)}:undefined}/>)}
+      {stage!=='finished'&&shownFurniture.filter(isStructure).map(item=><group key={item.id} name={item.name}><SurfaceBox round={item.model==='draft-round-column'} size={[m(item.width),m(item.height),m(item.depth)]} position={[m(item.x-W/2),m(item.height/2),m(item.y-D/2)]} rotation={[0,-item.rotation*Math.PI/180,0]} surface={stage==='plastered'?'cement':item.structural==='wall'?raw??'brick':'concrete'}/></group>)}
+      {shownFurniture.filter(f=>stage==='finished'||!isStructure(f)).map(item=><SceneFurniture key={item.id} item={item} roomWidth={W} roomDepth={D} sceneKey={sceneKey} supportHeight={topOf(activeLayout(project).furniture.find(f=>f.id===item.supportId)??{height:0} as Furniture)} hasMonitor={furniture.some(f=>f.kind==='monitor'&&f.supportId===item.id)} ceilingM={h} real={realLights.has(item.id)} onGrab={edit?.enabled?e=>{if(e.pointerType==='mouse'&&e.button!==0)return;if(selIds.has(item.id)&&edit.mode==='move'){e.stopPropagation();api.current?.begin(e,item)}}:undefined} onPick={edit?.enabled?e=>{if(e.delta>6)return;e.stopPropagation();edit.onPickItem(item.id)}:undefined}/>)}
       {placement&&<Placement3D placement={placement} project={project} furniture={furniture} ceilingM={h} render={it=><SceneFurniture item={it} roomWidth={W} roomDepth={D} ceilingM={h}/>}/>}
       {!modelExport&&<CameraRig walls={walls} stick={stick} speed={WALK_SPEEDS[speed]} view={mode} w={w} d={d} h={h} resetKey={resetKey} front={front} roomId={project.id} blockers={blockers} boundary={boundary}/>}
       {!modelExport&&<OrbitControls makeDefault enableDamping dampingFactor={.09} rotateSpeed={mode==='inside'?.45:.75} zoomSpeed={.9} panSpeed={.85} screenSpacePanning enablePan={mode!=='inside'} enableZoom={mode!=='inside'}/>}
