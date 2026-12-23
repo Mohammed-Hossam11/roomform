@@ -150,3 +150,16 @@ Pushing to `main` deploys https://mohammed-hossam11.github.io/roomform/ via
 - Browser tests: build, then `npx vite preview --base /roomform/ --port 4173` (in Git Bash prefix
   `MSYS_NO_PATHCONV=1`), then run `tests/phase3.browser.mjs`, `tests/phase4.browser.mjs` and
   `tests/draft-ipad.browser.mjs` with `npx tsx`. The Phase 4 screenshots need `ffmpeg` on PATH.
+
+
+## Phase 4.1: multi-room apartments
+
+- One Project per apartment: `room.spaces` (`apartment/types.ts`), `room.wallThickness`, `appearance.spaces`,
+  `Furniture.outline`; all optional. An apartment has no `room.boundary`; openings use a space's `wallIds`.
+- Walls are derived, never saved: `apartment/walls.ts` `planWalls` is the single source for 2D, 3D, collision
+  and export, so a shared wall exists once. It is centred on the drawn line; external walls go outward.
+- `apartment/detect.ts` finds rooms in a Draft; `draft/convert.ts` `planApartment` converts them. Never drop a
+  detected room silently: list it and block "Entire floor plan" until it is fixed or explicitly excluded.
+- Test both ways of drawing a neighbouring room (closed loop, and open stroke ending on the first room).
+  Browser acceptance: `npx tsx tests/apartment.browser.mjs central <webkit|chromium> <landscape|portrait> <loop|openstroke>`.
+- Windows WebKit captures the immersive (position:fixed) 3D stage as blank; Chromium renders it. Unconfirmed on iPad.

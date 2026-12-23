@@ -266,3 +266,9 @@ html.roomform-draft-open,html.roomform-draft-open body{overflow:hidden;overscrol
 .rf-rooms .check-row{min-height:44px;min-width:52px;gap:8px}
 .rf-rooms .check-row input{width:22px;height:22px}
 .rf-guided .rf-select{min-height:40px}
+
+/* Sticky dialog footer reaches the dialog edge, so nothing scrolls visibly beneath it. */
+.rf-convert.modal .modal-actions{bottom:-20px;margin-bottom:-20px;padding:10px 0 20px}
+@media(max-width:820px){.rf-convert.modal .modal-actions{bottom:-16px;margin-bottom:-16px;padding-bottom:16px}}
+/* Notices sit below the selection toolbar on narrow tablets. */
+@media(max-width:899px){.rf-draft .toast{top:calc(132px + env(safe-area-inset-top))}}

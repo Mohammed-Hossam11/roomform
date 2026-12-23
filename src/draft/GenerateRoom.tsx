@@ -95,8 +95,8 @@ export default function GenerateRoomDialog({ doc, selectedId, tolerance, onClose
         {conflictEdges.map(c => <line key={c.key} x1={c.a.x} y1={c.a.y} x2={c.b.x} y2={c.b.y} stroke="#ff6565" strokeWidth={4} vectorEffect="non-scaling-stroke" />)}
       </svg>}
 
-      {apartment && <p className="rf-convert-stats">{apartment.spaces.length} rooms · {apartment.walls} walls ({apartment.internalWalls} shared) · {apartment.doors.length} doors · {apartment.windows.length} windows · {(apartment.area / 10000).toFixed(2)} m² total floor</p>}
-      {single && <p className="rf-convert-stats">{single.boundary.wallIds.length} walls · {(single.area / 10000).toFixed(2)} m² floor · {(single.perimeter / 100).toFixed(2)} m perimeter<br />{single.doors.length} doors · {single.windows.length} windows · {single.furniture.length} objects</p>}
+      {apartment && <p className="rf-convert-stats">{apartment.spaces.length} rooms · {apartment.walls} walls ({apartment.internalWalls} shared) · {apartment.doors.length} {apartment.doors.length === 1 ? 'door' : 'doors'} · {apartment.windows.length} {apartment.windows.length === 1 ? 'window' : 'windows'} · {(apartment.area / 10000).toFixed(2)} m² total floor</p>}
+      {single && <p className="rf-convert-stats">{single.boundary.wallIds.length} walls · {(single.area / 10000).toFixed(2)} m² floor · {(single.perimeter / 100).toFixed(2)} m perimeter<br />{single.doors.length} {single.doors.length === 1 ? 'door' : 'doors'} · {single.windows.length} {single.windows.length === 1 ? 'window' : 'windows'} · {single.furniture.length} objects</p>}
       {(several || apartment) && <p className="modal-text">A wall shared by two rooms is centred on the drawn line, so each of those rooms loses half a wall thickness of clear space; external walls are added outward.</p>}
 
       {!build.ok && !closures.length && !issues.some(i => i.blocking && build.reason.includes(i.reason)) && <p className="modal-error" role="alert">{build.reason}</p>}

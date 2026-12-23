@@ -582,3 +582,9 @@ button.catalog-group small{margin-left:auto}
 .space-list button>span{grid-row:span 2;width:14px;height:14px;border-radius:4px;border:1px solid #0002}.space-list button small{color:#7a857e;font-size:11px}
 .space-list button strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.space-list button.active{border-color:#8fac97;background:#f2f7f1}
 .apartment-panel .apply-all{width:100%;min-height:40px;white-space:normal}
+
+/* The floating 3D edit bar must not cover the view controls (stage, door, reset). */
+@media (min-width:821px){.bar3d{bottom:138px}}
+@media (max-width:820px){.main-area:has(.bar3d) .view-controls{bottom:calc(84px + env(safe-area-inset-bottom,0px))}}
+/* Tablets: the plan hint sits at the top so it never prints over the bottom dimension. */
+@media (min-width:821px) and (pointer:coarse){.plan-hint{top:10px;bottom:auto}}
