@@ -23,6 +23,8 @@ export type Appearance = { walls: Record<'all'|WallName,string>; floor: { materi
   finish?: Partial<Record<WallName,WallFinish>>
   /** Construction stage / wall preset. Absent = the finished interior. Render-only: geometry never changes. */
   surface?: import('./surfaces').Surface
+  /** Apartment only: per-room finishes, keyed by space id. A missing value falls back to the apartment-wide one. */
+  spaces?: Record<string, { walls?: string; floor?: { material: FloorMaterial; baseColor: string; direction: 'horizontal'|'vertical' }; surface?: import('./surfaces').Surface }>
   /** Optional ceiling look. Absent = the original white ceiling. */
   ceiling?: CeilingSpec }
 export const floorPresets: Record<FloorMaterial,{name:string;color:string;kind:'wood'|'tile'|'marble'|'plain'}> = {
@@ -41,6 +43,8 @@ export function defaultAppearance():Appearance { return {walls:{all:'#ece8df',to
 export type Furniture = {
   edge?: string
   draftCutouts?: import('./draft/model').Point[][]
+  /** Exact footprint of an irregular column or wall, relative to (x, y), before rotation. */
+  outline?: import('./draft/model').Point[]
   /** A column or internal wall drawn in Draft: part of the building, shown at every construction stage. */
   structural?: 'column' | 'wall'
   draftWardrobe?: Pick<import('./draft/model').Wardrobe, 'upperH' | 'upperDoors' | 'lowerDoors' | 'panel' | 'shelves' | 'drawers' | 'compartments'>
@@ -132,7 +136,9 @@ export type Project = {
   annotations?: import('./draft/model').Text[]
   invalidOpenings?: { doors: Door[]; windows: WindowSpec[]; ac: AC | null }
   version: 3; id: string; name: string; roomType: RoomType; updatedAt: number
-  room: { width: number; depth: number; ceiling: number; boundary?: Boundary }
+  room: { width: number; depth: number; ceiling: number; boundary?: Boundary
+    /** Apartment: two or more rooms in one coordinate system. `boundary` is then absent. See apartment/types.ts. */
+    spaces?: import('./apartment/types').Space[]; wallThickness?: number }
   walls: Record<WallName, WallSpec>
   doors: Door[]; windows: WindowSpec[]; ac: AC | null
   outdoor: Outdoor
