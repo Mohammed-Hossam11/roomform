@@ -6,12 +6,18 @@
  * (and whose angle was not entered). Each step is the smallest weighted change that closes the loop.
  * Pure, no DOM.
  */
-import { meas, shoelace, tidy, type Doc, type Point, type Poly, type Unit, type Meas } from './model'
-import { validateOpening, type Result } from './ops'
+import { meas, outlineOf, shoelace, tidy, type Doc, type Entity, type Point, type Poly, type Unit, type Meas } from './model'
+import { translate, validateOpening, type Result } from './ops'
+import { convertToPoly } from './edit'
+import { pointInPolygon } from './geom'
 import { boundaryIssue } from '../roomBoundary'
+import { detectRooms, type DetectedRoom } from '../apartment/detect'
+import { anchorOf, contacts, DEFAULT_TOLERANCE, edgesOf, interiorOverlap, readingsWithin } from '../apartment/walls'
+
+export { DEFAULT_TOLERANCE }
 
 const RAD = Math.PI / 180
-type Wall = { len: number; heading: number; fixed: number | null; turnable: boolean }
+type Wall = { len: number; heading: number; fixed: number | null; turnable: boolean; stiff?: boolean }
 
 const isAxis = (heading: number) => Math.abs(Math.sin(2 * heading)) < .002
 
@@ -52,7 +58,7 @@ function close(list: Wall[]): { len: number[]; heading: number[] } | null {
     // Jacobian columns with inverse weights: long walls absorb more, angles move reluctantly.
     const cols: { i: number; angle: boolean; x: number; y: number; q: number }[] = []
     list.forEach((w, i) => {
-      if (w.fixed === null) cols.push({ i, angle: false, x: Math.cos(heading[i]), y: Math.sin(heading[i]), q: Math.max(1, w.len) })
+      if (w.fixed === null) cols.push({ i, angle: false, x: Math.cos(heading[i]), y: Math.sin(heading[i]), q: w.stiff ? 1e-3 : Math.max(1, w.len) })
       if (w.turnable) cols.push({ i, angle: true, x: -len[i] * Math.sin(heading[i]), y: len[i] * Math.cos(heading[i]), q: .02 / Math.max(1, len[i]) })
     })
     let a = 0, b = 0, c = 0
@@ -78,9 +84,15 @@ function points(p: Poly, s: { len: number[]; heading: number[] }): Point[] | nul
   if (boundaryIssue(pts) || Math.sign(shoelace(pts)) !== Math.sign(shoelace(p.pts))) return null
   return pts
 }
-const solve = (p: Poly, me: (Meas | null)[], angles: Record<number, number>) => {
-  const s = close(walls(p, me, angles))
-  return s && points(p, s)
+/** Exact readings first. Failing that, confirmed walls may be drawn up to `tolerance` off; `me` itself is never changed. */
+function solve(p: Poly, me: (Meas | null)[], angles: Record<number, number>, tolerance: number): Point[] | null {
+  const list = walls(p, me, angles)
+  const exact = close(list), pts = exact && points(p, exact)
+  if (pts) return pts
+  // Confirmed walls become very stiff unknowns, so estimated walls still take up almost all of the change.
+  const loose = close(list.map(w => w.fixed === null ? w : { ...w, len: w.fixed, fixed: null, stiff: true }))
+  const near = loose && points(p, loose)
+  return near && readingsWithin(near, me.map(m => m && m.mm / 10), tolerance) ? near : null
 }
 
 /**
@@ -104,16 +116,88 @@ export function derivedWalls(p: Poly): Set<number> {
 }
 
 /** Fewest confirmed readings (other than `index`) that must be cleared for the outline to close again. */
-function blockers(p: Poly, me: (Meas | null)[], angles: Record<number, number>, index: number): number[] | null {
+function blockers(p: Poly, me: (Meas | null)[], angles: Record<number, number>, index: number, tolerance: number): number[] | null {
   const held = me.map((m, i) => m && i !== index ? i : -1).filter(i => i >= 0)
-  const without = (drop: number[]) => solve(p, me.map((m, i) => drop.includes(i) ? null : m), angles)
+  const without = (drop: number[]) => solve(p, me.map((m, i) => drop.includes(i) ? null : m), angles, tolerance)
   for (const a of held) if (without([a])) return [a]
   for (let i = 0; i < held.length; i++) for (let j = i + 1; j < held.length; j++) if (without([held[i], held[j]])) return [held[i], held[j]]
   return held.length && without(held) ? held : null
 }
 
+const inRoom = (e: Entity, room: DetectedRoom) => { const p = anchorOf(e); return !!p && pointInPolygon(p, room.pts) }
+/**
+ * After one room changes shape, move the rooms sharing walls with it (rigidly, with their contents) so every shared
+ * wall stays shared. Fails, naming the rooms, when they cannot all agree or would overlap.
+ */
+function reconnect(before: Doc, after: Doc, edited: Poly): Result {
+  const rooms = detectRooms(before).rooms, self = rooms.findIndex(r => r.entity === edited.id)
+  if (self < 0 || rooms.length < 2) return { ok: true, doc: after }
+  const links = rooms.flatMap((a, i) => rooms.flatMap((b, j) => j > i ? contacts(a.pts, b.pts).map(c => ({ a: i, b: j, ...c })) : []))
+  const joined = new Set([self])
+  for (let grew = true; grew;) { grew = false; for (const l of links) if (joined.has(l.a) !== joined.has(l.b)) { joined.add(l.a); joined.add(l.b); grew = true } }
+  const shapes = rooms.map((r, i) => i === self ? edited.pts : r.pts)
+  const move = rooms.map(() => ({ x: 0, y: 0 }))
+  const active = links.filter(l => joined.has(l.a))
+  const failed = (ids: number[], why: string): Result => {
+    const list = [...new Set(ids)]
+    return { ok: false, ids: list.map(i => rooms[i].entity), message: `${list.map(i => rooms[i].name).join(' and ')} ${why} Check the reading, or separate the rooms before measuring.` }
+  }
+  const constraints: (typeof links[number] & { n: Point; need: number })[] = []
+  for (const l of active) {
+    const a = edgesOf(shapes[l.a])[l.i], b = edgesOf(shapes[l.b])[l.j]
+    if (Math.abs(a.u.x * b.u.y - a.u.y * b.u.x) > .02) return failed([l.a, l.b], 'would no longer have parallel shared walls.')
+    const n = a.out
+    constraints.push({ ...l, n, need: l.gap - (n.x * (b.a.x - a.a.x) + n.y * (b.a.y - a.a.y)) })
+  }
+  const residual = (c: (typeof constraints)[number]) => c.need - (c.n.x * (move[c.b].x - move[c.a].x) + c.n.y * (move[c.b].y - move[c.a].y))
+  // Successive projection from zero gives the smallest moves that satisfy every shared wall, loops included.
+  for (let step = 0; step < 2000; step++) for (const c of constraints) {
+    const free = Number(c.a !== self) + Number(c.b !== self)
+    if (!free) continue
+    const share = residual(c) / free
+    if (c.b !== self) { move[c.b].x += c.n.x * share; move[c.b].y += c.n.y * share }
+    if (c.a !== self) { move[c.a].x -= c.n.x * share; move[c.a].y -= c.n.y * share }
+  }
+  const wrong = constraints.filter(c => Math.abs(residual(c)) > .05)
+  if (wrong.length) return failed(wrong.flatMap(c => [c.a, c.b]), 'cannot keep their shared walls with this length.')
+  const placed = shapes.map((pts, i) => pts.map(p => ({ x: p.x + move[i].x, y: p.y + move[i].y })))
+  for (const l of active) if (!contacts(placed[l.a], placed[l.b]).some(c => c.i === l.i && c.j === l.j)) return failed([l.a, l.b], 'would come apart.')
+  for (let i = 0; i < rooms.length; i++) for (let j = i + 1; j < rooms.length; j++) {
+    if (interiorOverlap(placed[i], placed[j]) && !interiorOverlap(rooms[i].pts, rooms[j].pts)) return failed([i, j], 'would overlap.')
+  }
+  const moving = rooms.map((_, i) => i).filter(i => i !== self && Math.hypot(move[i].x, move[i].y) > 1e-3)
+  if (!moving.length) return { ok: true, doc: after }
+  const shift = new Map<string, number>()
+  for (const i of moving) {
+    const owners = [rooms[i].entity.split('#')[0], ...rooms[i].lines ?? []]
+    for (const e of before.entities) {
+      if (e.id === edited.id || e.kind === 'door' || e.kind === 'window') continue
+      const own = owners.includes(e.id)
+      const belongs = own || owners.includes(e.parent ?? '') || e.role !== 'room' && inRoom(e, rooms[i]) && !inRoom(e, rooms[self])
+      if (!belongs) continue
+      const other = shift.get(e.id)
+      if (other !== undefined && Math.hypot(move[other].x - move[i].x, move[other].y - move[i].y) > .05) return failed([other, i], 'share a wall line that would have to move two ways.')
+      if (own && e.locked) return failed([i], 'is locked and would have to move.')
+      shift.set(e.id, i)
+    }
+  }
+  return { ok: true, doc: { ...after, entities: after.entities.map(e => { const i = shift.get(e.id); return i === undefined ? e : translate(e, move[i].x, move[i].y) }) } }
+}
+
+/** For edits made elsewhere (e.g. setMeasurement): keeps the rooms sharing walls with `roomId` attached to it. */
+export function keepRoomsConnected(before: Doc, after: Doc, roomId: string): Result {
+  const old = before.entities.find(e => e.id === roomId), now = after.entities.find(e => e.id === roomId)
+  const corners = (e?: Entity) => e && (e.kind === 'rect' || e.kind === 'poly' && e.closed) ? outlineOf(e) : null
+  const a = corners(old), b = corners(now)
+  if (!a || !b || a.length !== b.length) return { ok: true, doc: after }
+  return reconnect(before, after, { kind: 'poly', id: roomId, name: now!.name, role: 'room', pts: b, closed: true, me: b.map(() => null) })
+}
+
 function commitPoints(doc: Doc, room: Poly, next: Poly): Result {
-  const out: Doc = { ...doc, updated: Date.now(), entities: doc.entities.map(e => e.id === room.id ? next : e) }
+  const changed: Doc = { ...doc, updated: Date.now(), entities: doc.entities.map(e => e.id === room.id ? next : e) }
+  const moved = reconnect(doc, changed, next)
+  if (!moved.ok) return moved
+  const out = moved.doc
   for (const e of out.entities) {
     if ((e.kind === 'door' || e.kind === 'window') && e.host === room.id) {
       const bad = validateOpening(out, e)
@@ -124,17 +208,21 @@ function commitPoints(doc: Doc, room: Poly, next: Poly): Result {
 }
 
 /** Confirm the measured length of wall `index`. `unlock` first clears the readings that contradict it. */
-export function applyReading(doc: Doc, roomId: string, index: number, mm: number, unit: Unit, unlock = false): Result {
-  const room = doc.entities.find(e => e.id === roomId)
+export function applyReading(doc: Doc, roomId: string, index: number, mm: number, unit: Unit, unlock = false, tolerance = DEFAULT_TOLERANCE): Result {
+  let room = doc.entities.find(e => e.id === roomId)
+  if (room?.kind === 'rect' && room.role === 'room' && !room.locked) {
+    const converted = convertToPoly(doc, roomId)
+    if (converted.ok) { doc = converted.doc; room = doc.entities.find(e => e.id === roomId) }
+  }
   if (!room || room.kind !== 'poly' || !room.closed) return { ok: false, message: 'Choose a closed room outline.', ids: [] }
   if (room.locked) return { ok: false, message: `${room.name} is locked. Unlock it to measure.`, ids: [room.id] }
   if (!(mm >= 10 && mm <= 1_000_000)) return { ok: false, message: 'Enter a wall length of at least 1 cm.', ids: [] }
   let me = room.pts.map((_, i) => i === index ? meas(mm, unit) : room.me[i] ?? null)
   const angles = current(room)
-  let pts = solve(room, me, angles)
+  let pts = solve(room, me, angles, tolerance)
   if (!pts) {
-    const drop = blockers(room, me, angles, index)
-    if (drop && unlock) { me = me.map((m, i) => drop.includes(i) ? null : m); pts = solve(room, me, angles) }
+    const drop = blockers(room, me, angles, index, tolerance)
+    if (drop && unlock) { me = me.map((m, i) => drop.includes(i) ? null : m); pts = solve(room, me, angles, tolerance) }
     if (!pts) {
       const which = drop?.map(i => `wall ${i + 1} (${(room.me[i]!.mm / 10).toString()} cm)`).join(' and ')
       return {
@@ -150,11 +238,11 @@ export function applyReading(doc: Doc, roomId: string, index: number, mm: number
 }
 
 /** Set the true heading of a slanted wall, in degrees clockwise from the plan's +x axis. */
-export function applyWallAngle(doc: Doc, roomId: string, index: number, degrees: number): Result {
+export function applyWallAngle(doc: Doc, roomId: string, index: number, degrees: number, tolerance = DEFAULT_TOLERANCE): Result {
   const room = doc.entities.find(e => e.id === roomId)
   if (!room || room.kind !== 'poly' || !room.closed || room.locked) return { ok: false, message: 'Choose an unlocked closed room.', ids: [] }
   const angles = { ...current(room), [index]: degrees }
-  const pts = solve(room, room.me, angles)
+  const pts = solve(room, room.me, angles, tolerance)
   if (!pts) return { ok: false, message: 'That angle cannot close the outline with the confirmed lengths.', ids: [room.id] }
   return commitPoints(doc, room, { ...room, pts, angles, fillets: undefined })
 }

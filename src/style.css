@@ -574,3 +574,11 @@ button.catalog-group small{margin-left:auto}
 .view-hint.walk-hint{top:12px;bottom:auto;left:auto;right:12px;transform:none;max-width:45%}
 .walk-stick{position:absolute;left:18px;bottom:64px;width:112px;height:112px;border-radius:50%;background:rgba(20,40,32,.28);border:2px solid rgba(255,255,255,.7);display:flex;align-items:center;justify-content:center;touch-action:none;user-select:none;-webkit-user-select:none;z-index:4}
 .walk-stick span{width:48px;height:48px;border-radius:50%;background:#fff;box-shadow:0 2px 10px #0006;pointer-events:none}
+
+/* Apartment inspector */
+.apartment-panel .field-group>*+*{margin-top:10px}.apartment-panel select{border:1px solid #dfe5de;border-radius:9px;padding:9px 10px;background:#fff;color:#22342a;font:inherit;min-height:40px;width:100%}
+.space-list{display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto}
+.space-list button{display:grid;grid-template-columns:14px 1fr;column-gap:10px;align-items:center;text-align:left;border:1px solid #e3e8e2;background:#fff;border-radius:9px;padding:7px 10px;min-height:44px;color:#26372f}
+.space-list button>span{grid-row:span 2;width:14px;height:14px;border-radius:4px;border:1px solid #0002}.space-list button small{color:#7a857e;font-size:11px}
+.space-list button strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.space-list button.active{border-color:#8fac97;background:#f2f7f1}
+.apartment-panel .apply-all{width:100%;min-height:40px;white-space:normal}

@@ -3,9 +3,10 @@ import { Copy, Ruler, RotateCw, Trash2, Group, Ungroup } from 'lucide-react'
 import { activeLayout, type Furniture, type FurnitureKind, type Project } from './model'
 import { bounds, clampInside, exterior, inside, interior, isCircular, mountNearest, snapToWalls, warnings, footprintOutline } from './geometry'
 import { ALL_INCLUDE, buildDims, DimensionLayer, type MeasureMode } from './measure'
-import { FurnitureArt, FurnitureLabel, PlanDefs, RoomShell } from './PlanArt'
+import { FurnitureArt, FurnitureLabel, PlanDefs, RoomLabels, RoomShell } from './PlanArt'
 import { planOrder } from './PlanFixtures'
 import { isCeilingKind } from './fixtures'
+import { isApartment } from './apartment/walls'
 import { clampGroup, groupOf, isHaven, magnetSnap, resizeModule, translate, unionBounds } from './sofa'
 
 type Props = {
@@ -13,6 +14,8 @@ type Props = {
   mobile: boolean; editMode: 'move' | 'resize'
   onSelect: (id: string | null) => void; onMove: (item: Furniture) => void; onMoveMany: (items: Furniture[]) => void; onCommit: () => void; onAdd: (kind: FurnitureKind, x: number, y: number) => void
   onRotate: () => void; onDuplicate: () => void; onDelete: () => void; onEditSize: () => void; groupState?: 'grouped' | 'ungrouped' | null; onToggleGroup?: () => void; openDoors?: Record<string, boolean>
+  /** Apartment: the selected room, and picking one by tapping its floor. */
+  activeSpaceId?: string | null; onSelectSpace?: (id: string) => void
 }
 type DragState =
   | { type: 'move'; id: string; dx: number; dy: number; committed: boolean }
@@ -28,6 +31,7 @@ export default function FloorPlan(p: Props) {
   // Touch: bigger handles/toolbar on coarse pointers, and two-finger pinch-zoom / pan.
   const coarse = useMemo(() => typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches, [])
   const tbW = coarse ? 188 : TB_W, tbH = coarse ? 50 : TB_H
+  const tap = useRef<{ space: string; x: number; y: number } | null>(null)
   const touches = useRef(new Map<number, { x: number; y: number }>())
   const pinch = useRef<{ dist: number; zoom: number; anchor: { x: number; y: number } } | null>(null)
   const [dragging, setDragging] = useState<null | 'move' | 'resize'>(null)
@@ -98,6 +102,9 @@ export default function FloorPlan(p: Props) {
     return { x: pt.x, y: pt.y }
   }
   const startPan = (e: PointerEvent<Element>) => {
+    // A tap (not a pan) on a room floor selects that room.
+    const space = (e.target as Element).getAttribute?.('data-space')
+    tap.current = space ? { space, x: e.clientX, y: e.clientY } : null
     p.onSelect(null)
     const cursor = screenPoint(e.clientX, e.clientY)
     pan.current = { ...offset, px: cursor.x, py: cursor.y }
@@ -132,13 +139,15 @@ export default function FloorPlan(p: Props) {
     touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (e.pointerType === 'touch' && touches.current.size === 2) {
       e.stopPropagation(); e.preventDefault()
-      drag.current = null; pan.current = null; setDragging(null); setTip(null); setGuides([])
+      drag.current = null; pan.current = null; tap.current = null; setDragging(null); setTip(null); setGuides([])
       const st = pinchState()
       pinch.current = { dist: st.dist, zoom, anchor: point(st.mid.x, st.mid.y) }
       svg.current?.setPointerCapture(e.pointerId)
     }
   }
   const onPointerEnd = (e: PointerEvent<SVGSVGElement>) => {
+    const t = tap.current; tap.current = null
+    if (t && e.type === 'pointerup' && Math.hypot(e.clientX - t.x, e.clientY - t.y) < 8) p.onSelectSpace?.(t.space)
     touches.current.delete(e.pointerId)
     if (pinch.current && touches.current.size === 1) {
       const remaining = [...touches.current.values()][0]
@@ -177,7 +186,7 @@ export default function FloorPlan(p: Props) {
           moved = translate(moved, sx, sy)
         }
         const fitted = clampGroup(moved, p.project)
-        if (fitted && fitted.some((f, i) => f.x !== group[i].x || f.y !== group[i].y)) emitMany(fitted)
+        if (fitted && (!isApartment(p.project) || fitted.every(f => inside(f, p.project))) && fitted.some((f, i) => f.x !== group[i].x || f.y !== group[i].y)) emitMany(fitted)
       } else if (d.type === 'move' && item.mount === 'wall') {
         // Wall-mounted: slide along the wall, or hop to whichever solid wall is nearest the pointer.
         const next = mountNearest(item, p.project, { x: pt.x - d.dx, y: pt.y - d.dy })
@@ -241,14 +250,14 @@ export default function FloorPlan(p: Props) {
   const support = selected?.supportId ? p.furniture.find(f => f.id === selected.supportId) : undefined
   const hr = (coarse ? 7 : 4.5) * k, pad = 3 * k, hit = coarse ? 3.4 : 2.2
   return <div className="plan-wrap" ref={wrap}>
-    <svg ref={svg} viewBox={`${vb.l - PAD} ${vb.t - PAD} ${vb.r - vb.l + PAD * 2} ${vb.b - vb.t + PAD * 2}`} preserveAspectRatio="xMidYMid meet" className="plan-svg" role="img" aria-label="Interactive bedroom floor plan"
+    <svg ref={svg} viewBox={`${vb.l - PAD} ${vb.t - PAD} ${vb.r - vb.l + PAD * 2} ${vb.b - vb.t + PAD * 2}`} preserveAspectRatio="xMidYMid meet" className="plan-svg" role="img" aria-label="Interactive floor plan"
       onWheel={onWheel} onDragOver={e => e.preventDefault()} onDrop={onDrop}
       onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd} onPointerDownCapture={onPointerDownCapture}
       onPointerDown={e => { if (e.target === svg.current) startPan(e) }}
       onKeyDown={e => { if (e.code === 'Space') setSpace(true) }} onKeyUp={e => { if (e.code === 'Space') setSpace(false) }} tabIndex={0}>
       <PlanDefs appearance={appearance} outdoor={p.project.outdoor} />
       <g ref={roomGroup} transform={`translate(${cx + offset.x} ${cy + offset.y}) scale(${zoom}) translate(${-cx} ${-cy})`}>
-        <RoomShell project={p.project} appearance={appearance} showGrid={p.showGrid} showMeasurements={false} k={k} onBackgroundDown={startPan} openDoors={p.openDoors} />
+        <RoomShell project={p.project} appearance={appearance} showGrid={p.showGrid} showMeasurements={false} k={k} onBackgroundDown={startPan} openDoors={p.openDoors} activeSpaceId={p.activeSpaceId} />
         {support&&<rect x={-support.width/2-3*k} y={-support.depth/2-3*k} width={support.width+6*k} height={support.depth+6*k} rx={5*k} transform={`translate(${support.x} ${support.y}) rotate(${support.rotation})`} fill="#6a9b76" fillOpacity=".07" stroke="#6a9b76" strokeOpacity=".65" strokeWidth={1.2*k} strokeDasharray={`${4*k} ${3*k}`} pointerEvents="none"/>}
         {ordered.map(item => <g key={item.id} onPointerDown={e => selectDown(e, item)} style={{ cursor: dragging === 'move' && item.id === p.selectedId ? 'grabbing' : 'grab' }}>
           <FurnitureArt item={item} invalid={warnings(item, p.furniture, p.project).length > 0} />
@@ -267,12 +276,13 @@ export default function FloorPlan(p: Props) {
           {isCircular(selected)
             ? <ellipse rx={selected.width / 2 + pad} ry={selected.depth / 2 + pad} fill="none" stroke="#2f6b5a" strokeWidth={1.25} vectorEffect="non-scaling-stroke" pointerEvents="none" />
             : <rect x={-selected.width / 2 - pad} y={-selected.depth / 2 - pad} width={selected.width + pad * 2} height={selected.depth + pad * 2} rx={2 * k} fill="none" stroke="#2f6b5a" strokeWidth={1.25} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
-          {selected.mount !== 'wall' && (!p.mobile || p.editMode === 'resize') && ([-1, 1] as const).flatMap(sx => ([-1, 1] as const).map(sy => <g key={`${sx}:${sy}`}>
+          {selected.mount !== 'wall' && !selected.outline && (!p.mobile || p.editMode === 'resize') && ([-1, 1] as const).flatMap(sx => ([-1, 1] as const).map(sy => <g key={`${sx}:${sy}`}>
             <circle cx={sx * (selected.width / 2 + pad)} cy={sy * (selected.depth / 2 + pad)} r={hr} fill="#fff" stroke="#2f6b5a" strokeWidth={1.4} vectorEffect="non-scaling-stroke" pointerEvents="none" />
             <circle data-resize-handle={`${sx}:${sy}`} cx={sx * (selected.width / 2 + pad)} cy={sy * (selected.depth / 2 + pad)} r={hr * hit} fill="transparent" style={{ cursor: `${sx === sy ? 'nwse' : 'nesw'}-resize` }} onPointerDown={e => handleDown(e, selected, sx, sy)} />
           </g>))}
         </g>}
         <DimensionLayer dims={dims} k={k} compact={coarse} furniture={p.furniture} />
+        <RoomLabels project={p.project} k={k} />
       </g>
     </svg>
     {!p.mobile && selected && overlay.tb && !dragging && <div className="floating-toolbar" style={{ left: overlay.tb.x, top: overlay.tb.y }} onPointerDown={e => e.stopPropagation()}>

@@ -10,7 +10,7 @@ import { AppErrorBoundary } from './ErrorBoundary'
 import Home from './Home'
 import { OnboardingTour, SPLASH_THIS_LOAD, WelcomeInvite, WelcomeSplash, readOnboarding, writeOnboarding, type OnboardingStatus } from './Onboarding'
 import { activeLayout, activeRoom, catalog, catalogEntry, presetKey, CATEGORIES, frameColors, isMirrorKind, lugoColors, lugoFabrics, mirrorDepth, mirrorSpecs, woodFinishes, type LugoFabric, type MirrorMount, createRoom, defaultAppearance, floorPresets, freshCopy, gamingPresets, isOutdoorKind, loadStudio, newFurniture, normalizeProject, normalizeStudio, palette, ROOM_LIMITS, rugColors, saveStudio, uid, wallPresets, type FloorMaterial, type Furniture, type FurnitureKind, type Material, type Project, type RoomType, type Studio, type WallName, type WallType } from './model'
-import { topOf, attachedTo, hostOf, canSupport, clampInside, doorBlocked, isLShape, lArm, findSupport, followSupport, isEligibleSupport, mountNearest, mountOnWall, nextWall, wallFrame, fitOpenings, inside, isSolid, openingIssues, overlaps, placeNear, resizeRoom, warnings } from './geometry'
+import { ceilingAt, nextEdge, topOf, attachedTo, hostOf, canSupport, clampInside, doorBlocked, isLShape, lArm, findSupport, followSupport, isEligibleSupport, mountNearest, mountOnWall, nextWall, wallFrame, fitOpenings, inside, isSolid, openingIssues, overlaps, placeNear, resizeRoom, warnings } from './geometry'
 import { generateIdeas } from './generator'
 import { isComplexKind, type Resolved } from './placement'
 import type { PlacementSession } from './Placement3D'
@@ -24,6 +24,10 @@ import { LibraryPreview } from './PlanArt'
 import { buildLux, cornerSize, LUX_DEFAULTS, luxColumn, luxMirror, luxOf, luxSections, luxStyleOf, relayoutLux } from './wardrobe'
 import type { LuxStyle } from './model'
 import PolygonStructure, { checkPolygonStructure } from './PolygonStructure'
+import { isApartment } from './apartment/walls'
+import { findEdge, interiorPoint, openingClashes, roomAt, spaceBox, spaceFrames } from './apartment/rooms'
+import { isStructural } from './apartment/structure'
+import ApartmentPanel, { setSpaceCeiling } from './apartment/ApartmentPanel'
 import { fromCm, NewRoomModal, RoomsPanel, RoomStructure, toCm, type Unit } from './Rooms'
 import { floorDataUrl } from './textures'
 import { buildHaven, chaiseSide, officialHavenColors, clampGroup, fabricNames, groupOf, groupSize, havenColors, hvOf, mirrorGroup, resizeModule, rotateGroup, sameGroup, scaleGroup, translate, unionBounds, type Arrangement, type Fabric } from './sofa'
@@ -242,7 +246,18 @@ export default function App() {
   const [wallTarget,setWallTarget]=useState<'all'|WallName>('all'),[pickedWall,setPickedWall]=useState<WallName|null>(null)
   const importRef=useRef<HTMLInputElement>(null), past=useRef<Project[]>([]),future=useRef<Project[]>([])
   const layout=activeLayout(project), furniture=layout?.furniture??[], selected=furniture.find(f=>f.id===selectedId)
-  const {width:RW,depth:RD,ceiling:RC}=project.room
+  const {width:RW,depth:RD}=project.room
+  // Apartment: several rooms in one project. The selected room falls back to the first, so undo can never leave a stale one.
+  const apartment=isApartment(project), spaces=apartment?project.room.spaces!:[]
+  const [spaceId,setSpaceId]=useState<string|null>(null)
+  const activeSpace=apartment?spaces.find(s=>s.id===spaceId)??spaces[0]:null
+  /** The room being worked in: the selected item's, otherwise the selected room. */
+  const workSpace=apartment?(selected&&roomAt(spaces,selected))||activeSpace:null
+  const RC=workSpace?.ceiling??project.room.ceiling
+  const roomName=workSpace?.name??project.name
+  /** Grouped moves only check the whole apartment's box; this also keeps every section out of the walls. */
+  const fits=(items:Furniture[]|null):items is Furniture[]=>!!items&&(!apartment||items.every(m=>inside(m,project)))
+  const spaceProps=activeSpace?{activeSpaceId:activeSpace.id,onSelectSpace:(id:string)=>setSpaceId(id)}:{}
   useEffect(()=>{
     if(isNew)return
     setSaveState('saving')
@@ -251,18 +266,21 @@ export default function App() {
   },[studio,isNew])
   useEffect(()=>{if(boot.message)setNotice(boot.message)},[boot])
   // Switching rooms: fresh selection, history, door state and view.
-  useEffect(()=>{setSelectedId(null);past.current=[];future.current=[];setOpenDoors({})},[project.id])
+  useEffect(()=>{setSelectedId(null);setSpaceId(null);past.current=[];future.current=[];setOpenDoors({})},[project.id])
   useEffect(()=>{setRoomDraft({width:String(fromCm(RW,unit)),depth:String(fromCm(RD,unit)),ceiling:String(fromCm(RC,unit))});setRoomError('')},[RW,RD,RC,unit])
   useEffect(()=>{if(!selected)setSizeOpen(false)},[selected])
   useEffect(()=>{setMoreOpen(false)},[selectedId,view])
   const checkpoint=()=>{past.current.push(copy(project));if(past.current.length>80)past.current.shift();future.current=[]}
   const update=(fn:(draft:Project)=>void,record=true)=>{if(record)checkpoint();setProject(prev=>{const draft=copy(prev);fn(draft);return draft})}
   const updateFurniture=(item:Furniture,record=true)=>{
+    // An irregular footprint follows its width and depth.
+    const old=furniture.find(f=>f.id===item.id)
+    if(old?.outline&&item.outline===old.outline&&(item.width!==old.width||item.depth!==old.depth))item={...item,outline:old.outline.map(q=>({x:q.x*item.width/old.width,y:q.y*item.depth/old.depth}))}
     let fitted=clampInside(item,project)
     if(!fitted){setNotice(`${item.name} cannot fit inside the room at that size and angle.`);return false}
     const previous=furniture.find(f=>f.id===item.id)
     let support=findSupport(fitted,furniture.filter(f=>f.id!==item.id))
-    if(support&&topOf(support)+fitted.height>RC){support=undefined;if(previous?.supportId){setNotice(`${item.name} would be taller than the ceiling on that surface.`);return false}}
+    if(support&&topOf(support)+fitted.height>ceilingAt(fitted,project)){support=undefined;if(previous?.supportId){setNotice(`${item.name} would be taller than the ceiling on that surface.`);return false}}
     if(support&&support.id!==previous?.supportId&&fitted.kind==='tv-stand')fitted={...fitted,rotation:support.rotation+180}
     fitted={...fitted,supportId:support?.id}
     if(!support&&furniture.some(other=>isEligibleSupport(fitted!,other)&&overlaps(fitted!,other))){
@@ -280,7 +298,8 @@ export default function App() {
     })},record)
     return true
   }
-  const maxSide=Math.max(RW,RD)
+  const workBox=workSpace?spaceBox(workSpace):null
+  const maxSide=workBox?Math.max(workBox.maxX-workBox.minX,workBox.maxY-workBox.minY):Math.max(RW,RD)
   const members=selected?groupOf(selected,furniture):[]
   const grouped=members.length>1
   const asm=grouped&&!!selected?.part&&selected.id===members[0].id
@@ -288,6 +307,7 @@ export default function App() {
   const pickItem=(id:string)=>{
     let f=furniture.find(x=>x.id===id);if(!f){setSelectedId(null);return}
     const host=hostOf(f,furniture);if(host){f=host;id=host.id}
+    const at=apartment?roomAt(spaces,f):null;if(at)setSpaceId(at.id)
     if(f.groupId&&f.grouped!==false){
       const g=furniture.filter(x=>x.groupId===f.groupId)
       if(g.length>1&&g.some(x=>x.part)){if(selected?.groupId===f.groupId)return;setSelectedId(g[0].id);return}
@@ -333,17 +353,31 @@ export default function App() {
   const sizeText=(o?:AddOptions)=>o?(o.rugShape==='circle'||o.width===o.depth&&(o as AddOptions).rugShape!==undefined?`⌀ ${o.width} cm`:`${o.width} × ${o.depth} cm`):''
   const add=(kind:FurnitureKind,x?:number,y?:number,opts?:AddOptions,presetId?:string):string|null=>{
     const label=catalogEntry(kind,presetId).name
-    const noFit=`${label}${opts?` at ${sizeText(opts)}`:''} does not fit inside ${project.name} (${RW} × ${RD} cm). Try smaller dimensions.`
+    // Apartment: build inside the room under the drop point, otherwise the selected room.
+    const room=apartment?(x!==undefined&&y!==undefined&&roomAt(spaces,{x,y}))||activeSpace!:null
+    const ceil=room?.ceiling??project.room.ceiling
+    const box=room?spaceBox(room):{minX:0,minY:0,maxX:RW,maxY:RD}
+    const mid=room?interiorPoint(room):{x:RW/2,y:RD/2}
+    const inHere=(m:Furniture)=>!room||(roomAt(spaces,m)===room&&inside(m,project))
+    const noFit=`${label}${opts?` at ${sizeText(opts)}`:''} does not fit inside ${room?.name??project.name} (${Math.round(box.maxX-box.minX)} × ${Math.round(box.maxY-box.minY)} cm). Try smaller dimensions.`
+    /** Puts a multi-section piece on the first free spot, or at least a spot inside the room. */
+    const settle=(start:Furniture[],searchAlways:boolean)=>{
+      let mods=clampGroup(start,project)
+      if(!mods)return null
+      if(searchAlways||!mods.every(inHere)){
+        const u=unionBounds(mods)
+        let fallback:Furniture[]|null=null
+        search: for(let yy=box.minY;yy<box.maxY;yy+=10)for(let xx=box.minX;xx<box.maxX;xx+=10){const t=clampGroup(translate(mods,xx-u.minX,yy-u.minY),project);if(t&&t.every(inHere)){fallback??=t;if(t.every(m=>!doorBlocked(m,project)&&furniture.every(f=>f.kind==='rug'||!overlaps(m,f,4)))){mods=t;break search}}}
+        if(!mods.every(inHere))mods=fallback
+      }
+      return mods
+    }
     if(kind==='wardrobe-lux'){
       const built=buildLux(0,0,{lengthA:opts?.width,lengthB:opts?.depth,depth:opts?.armDepth,height:opts?.height})
-      if(built.some(f=>f.height>RC))return `${label} is taller than the ${RC} cm ceiling.`
-      const u0=unionBounds(built)
-      let mods=clampGroup(x!==undefined&&y!==undefined?translate(built,x-(u0.minX+u0.maxX)/2,y-(u0.minY+u0.maxY)/2):built,project)
+      if(built.some(f=>f.height>ceil))return `${label} is taller than the ${ceil} cm ceiling.`
+      const u0=unionBounds(built), at=x!==undefined&&y!==undefined?{x,y}:room?mid:null
+      const mods=settle(at?translate(built,at.x-(u0.minX+u0.maxX)/2,at.y-(u0.minY+u0.maxY)/2):built,x===undefined)
       if(!mods)return noFit
-      if(x===undefined){
-        const u=unionBounds(mods)
-        search: for(let yy=0;yy<RD;yy+=10)for(let xx=0;xx<RW;xx+=10){const t=clampGroup(translate(mods,xx-u.minX,yy-u.minY),project);if(t&&t.every(m=>!doorBlocked(m,project)&&furniture.every(f=>f.kind==='rug'||!overlaps(m,f,4)))){mods=t;break search}}
-      }
       const placed=mods
       update(d=>{activeLayout(d).furniture.push(...placed)});setSelectedId(placed[1]?.id??placed[0].id)
       if(placed.some(m=>warnings(m,[...furniture,...placed],project).length))setNotice('Wardrobe added. Review the highlighted placement warning.')
@@ -351,23 +385,23 @@ export default function App() {
     }
     if(kind==='haven'){
       // The Cloud Haven sofa arrives as its L-shaped set of separate sections, grouped.
-      let built=buildHaven(opts?.chaise==='left'?'l-left':'l-right',x??RW/2,y??RD/2,0,{color:havenColors.Beige,fabric:'flatweave'})
+      let built=buildHaven(opts?.chaise==='left'?'l-left':'l-right',x??mid.x,y??mid.y,0,{color:havenColors.Beige,fabric:'flatweave'})
       if(opts&&(opts.width!==320||opts.depth!==195||opts.height!==80))built=scaleGroup(built,opts.width,opts.depth,opts.height)
-      let mods=clampGroup(built,project)
+      const mods=settle(built,x===undefined)
       if(!mods)return noFit
-      if(x===undefined){
-        const u=unionBounds(mods)
-        search: for(let yy=0;yy<RD;yy+=10)for(let xx=0;xx<RW;xx+=10){const t=clampGroup(translate(mods,xx-u.minX,yy-u.minY),project);if(t&&t.every(m=>!doorBlocked(m,project)&&furniture.every(f=>f.kind==='rug'||!overlaps(m,f,4)))){mods=t;break search}}
-      }
       const placed=mods
       update(d=>{activeLayout(d).furniture.push(...placed)});setSelectedId(placed[0].id)
       if(placed.some(m=>warnings(m,[...furniture,...placed],project).length))setNotice('Sofa added. Review the highlighted placement warning.')
       return null
     }
     if(isMirrorKind(kind)&&(opts?.mount??mirrorSpecs[kind].mounts[0])==='wall'){
-      const proto=withOptions({...newFurniture(kind,x??RW/2,y??RD/2,presetId),mount:'wall'},opts)
+      const proto=withOptions({...newFurniture(kind,x??mid.x,y??mid.y,presetId),mount:'wall'},opts)
       let placed:Furniture|null=x!==undefined&&y!==undefined?mountNearest(proto,project,{x,y}):null
-      if(!placed){ // first spot on a solid wall that clears doors, windows and other mirrors
+      if(!placed&&room){
+        search: for(const [i,edge] of room.wallIds.entries()){const L=spaceFrames(room)[i].length;for(let k=0;k<40;k++){const a=L/2+(k%2?1:-1)*Math.ceil(k/2)*20;const t=mountOnWall({...proto,edge},project,'top',a);if(t&&!warnings(t,furniture,project).length&&!furniture.some(f=>f.mount==='wall'&&f.edge===edge&&Math.abs((f.along??0)-(t.along??0))<(f.width+t.width)/2)){placed=t;break search}}}
+        placed=placed??mountNearest(proto,project,mid)
+      }
+      if(!placed&&!room){ // first spot on a solid wall that clears doors, windows and other mirrors
         search: for(const w of ['top','left','right','bottom'] as WallName[]){const L=wallFrame(w,project).length;for(let a=L/2,k=0;k<40;k++,a=L/2+(k%2?1:-1)*Math.ceil(k/2)*20){const t=mountOnWall(proto,project,w,a);if(t&&!warnings(t,furniture,project).length&&!furniture.some(f=>f.mount==='wall'&&f.wall===w&&Math.abs((f.along??0)-(t.along??0))<(f.width+t.width)/2)){placed=t;break search}}}
         placed=placed??mountOnWall(proto,project)
       }
@@ -376,37 +410,37 @@ export default function App() {
       update(d=>{activeLayout(d).furniture.push(item)});setSelectedId(item.id);return null
     }
     if(isArtKind(kind)){
-      const proto={...newFurniture(kind,x??RW/2,y??RD/2,presetId),mount:'wall' as const}
-      const placed=(x!==undefined&&y!==undefined?mountNearest(proto,project,{x,y}):null)??mountOnWall(proto,project)
+      const proto={...newFurniture(kind,x??mid.x,y??mid.y,presetId),mount:'wall' as const}
+      const placed=(x!==undefined&&y!==undefined?mountNearest(proto,project,{x,y}):null)??(room?mountNearest(proto,project,mid):mountOnWall(proto,project))
       if(!placed)return `${label} needs a solid wall to hang on.`
       update(d=>{activeLayout(d).furniture.push(placed)});setSelectedId(placed.id);return null
     }
     if(isCeilingKind(kind)){
       // Fans and lights hang from the ceiling: they never collide with furniture, so start them mid-room.
-      const proto=newFurniture(kind,x??RW/2,y??RD/2,presetId)
-      if(proto.height>RC-20)return `${label} (${Math.round(proto.height)} cm) is too tall for a ${RC} cm ceiling.`
+      const proto=newFurniture(kind,x??mid.x,y??mid.y,presetId)
+      if(proto.height>ceil-20)return `${label} (${Math.round(proto.height)} cm) is too tall for a ${ceil} cm ceiling.`
       const placed=clampInside(proto,project);if(!placed)return noFit
       update(d=>{activeLayout(d).furniture.push(placed)});setSelectedId(placed.id)
       if(warnings(placed,[...furniture,placed],project).length)setNotice('Fixture added. Review the clearance warning.')
       return null
     }
     const outside=isOutdoorKind(kind)&&project.outdoor.visible&&project.outdoor.ground!=='none'
-    let item=withOptions(newFurniture(kind,x??RW/2,y??(outside?RD+Math.min(120,project.outdoor.extend.bottom/2):RD/2),presetId),opts)
+    let item=withOptions(newFurniture(kind,x??mid.x,y??(outside?RD+Math.min(120,project.outdoor.extend.bottom/2):mid.y),presetId),opts)
     if(isMirrorKind(kind)&&!opts)item={...item,depth:mirrorDepth(item.mount??'free',item.height)}
-    if(item.height>RC&&!isOutdoorKind(kind))return `${label} (${Math.round(item.height)} cm tall) is taller than the ${RC} cm ceiling.`
-    const fitted=clampInside(item,project)
+    if(item.height>ceil&&!isOutdoorKind(kind))return `${label} (${Math.round(item.height)} cm tall) is taller than the ${ceil} cm ceiling.`
+    const fitted=clampInside(item,project)??(room?placeNear(item,furniture,project)?.item:null)
     if(!fitted)return noFit
     item=fitted
     if(x===undefined&&!outside) {
-      outer: for(let yy=30;yy<RD;yy+=10)for(let xx=30;xx<RW;xx+=10){const test=clampInside({...item,x:xx,y:yy},project);if(test&&inside(test,project)&&(kind==='rug'||!doorBlocked(test,project))&&furniture.every(f=>kind==='rug'||f.kind==='rug'||!overlaps(test,f,8))){item=test;break outer}}
+      outer: for(let yy=box.minY+30;yy<box.maxY;yy+=10)for(let xx=box.minX+30;xx<box.maxX;xx+=10){const test=clampInside({...item,x:xx,y:yy},project);if(test&&inHere(test)&&inside(test,project)&&(kind==='rug'||!doorBlocked(test,project))&&furniture.every(f=>kind==='rug'||f.kind==='rug'||!overlaps(test,f,8))){item=test;break outer}}
     }
     if(!outside){
       if(x===undefined&&kind==='tv-stand'){
-        const unit=furniture.find(f=>f.kind==='tv-unit')
+        const unit=furniture.find(f=>f.kind==='tv-unit'&&(!room||roomAt(spaces,f)===room))
         if(unit){const centered=clampInside({...item,x:unit.x,y:unit.y,rotation:unit.rotation+180},project);if(centered&&canSupport(centered,unit))item=centered}
       }
       const support=findSupport(item,furniture)
-      if(support&&topOf(support)+item.height<=RC)item={...item,supportId:support.id,rotation:kind==='tv-stand'?support.rotation+180:item.rotation}
+      if(support&&topOf(support)+item.height<=ceil)item={...item,supportId:support.id,rotation:kind==='tv-stand'?support.rotation+180:item.rotation}
       else if(furniture.some(other=>isEligibleSupport(item,other)&&overlaps(item,other))){const free=placeNear({...item,supportId:undefined},furniture,project);if(free?.free)item=free.item}
     }
     update(d=>{activeLayout(d).furniture.push(item)});setSelectedId(item.id)
@@ -467,7 +501,7 @@ export default function App() {
       const gid=uid(), copies=members.map(m=>({...m,id:uid(),groupId:gid}))
       for(const [dx,dy] of [[30,30],[-30,30],[30,-30],[-30,-30],[0,0]]){
         const t=clampGroup(translate(copies,dx,dy),project)
-        if(t){update(d=>{activeLayout(d).furniture.push(...t)});setSelectedId(t[0].id);if(t.some(m=>warnings(m,[...furniture,...t],project).length))setNotice('The sofa copy overlaps other furniture. Move it to a free spot.');return}
+        if(fits(t)){update(d=>{activeLayout(d).furniture.push(...t)});setSelectedId(t[0].id);if(t.some(m=>warnings(m,[...furniture,...t],project).length))setNotice('The sofa copy overlaps other furniture. Move it to a free spot.');return}
       }
       setNotice('This sofa cannot be duplicated inside the room.');return
     }
@@ -490,16 +524,19 @@ export default function App() {
   const saveAsNewDesign=async()=>{const l=layout;const name=await dialogs.prompt({title:'Save as New Design',message:'Creates an independent copy. The current design stays exactly as it is.',label:'Design name',initial:`${nextDesignName(project)} — ${l.name.replace(/^(Design|Layout) [A-Z] — /,'')}`,confirmLabel:'Save Design'});if(!name?.trim())return;const id=uid();update(d=>{const src=activeLayout(d),ids=new Map(src.furniture.map(f=>[f.id,uid()]));d.layouts.push({id,name:name.trim(),furniture:src.furniture.map(f=>({...f,id:ids.get(f.id)!,supportId:f.supportId?ids.get(f.supportId):undefined})),appearance:clone(src.appearance)});d.activeLayoutId=id});setSelectedId(null);setNotice(`Saved as a new design: “${name.trim()}”. The original design is unchanged.`)}
   const renameDesign=async()=>{const name=await dialogs.prompt({title:'Rename Design',message:'Give this design a new name.',label:'Design name',initial:layout.name});if(name&&name!==layout.name){update(d=>{activeLayout(d).name=name});setNotice('Design renamed.','success')}}
   const deleteLayout=async()=>{if(project.layouts.length<=1){setNotice('Keep at least one design in the room.');return}const name=layout.name;if(!await dialogs.confirm({title:'Delete Design?',message:`“${name}” will be permanently removed from ${project.name}. Other designs in this room are not affected.`,confirmLabel:'Delete Design',danger:true}))return;update(d=>{d.layouts=d.layouts.filter(l=>l.id!==d.activeLayoutId);d.activeLayoutId=d.layouts[0].id});setSelectedId(null);setNotice(`Deleted “${name}”.`)}
-  const generate=()=>{const result=generateIdeas(project);if(result.layouts.length)update(d=>{d.layouts.push(...result.layouts);d.activeLayoutId=result.layouts[0].id});setSelectedId(null);setNotice(result.error??`Created ${result.layouts.length} distinct layout ideas.`)}
+  const generate=()=>{if(apartment){setNotice('Layout ideas work on single rooms for now.');return}const result=generateIdeas(project);if(result.layouts.length)update(d=>{d.layouts.push(...result.layouts);d.activeLayoutId=result.layouts[0].id});setSelectedId(null);setNotice(result.error??`Created ${result.layouts.length} distinct layout ideas.`)}
   // ---- rooms
   const openRoom=(id:string)=>{setStudio(s=>({...s,activeRoomId:id}));setRoomsOpen(false);setHome(false);setView('2d')}
   const createNewRoom=(name:string,type:RoomType,dims:Project['room'],extra?:GeneratedContent)=>{
     const room=createRoom(name,type,dims)
+    setSpaceId(null)
     if(extra){
       room.doors=extra.doors;room.windows=extra.windows;room.annotations=extra.annotations
       room.layouts[0].furniture=extra.furniture
-      if(dims.boundary){room.outdoor.visible=false;room.walls.bottom={type:'solid',thickness:9,frame:'black'}}
+      if(dims.boundary||dims.spaces){room.outdoor.visible=false;room.walls.bottom={type:'solid',thickness:9,frame:'black'}}
       const error=fitOpenings(room);if(error)return error
+      // Rooms are converted one by one; move anything drawn flush to a shared line out of that wall's thickness.
+      if(isApartment(room))room.layouts[0].furniture=extra.furniture.map(f=>clampInside(f,room)??f)
     }
     setStudio(s=>({...s,rooms:isNew?[room]:[...s.rooms,room],activeRoomId:room.id,updatedAt:Date.now()}))
     setIsNew(false);setHome(false);setRoomsOpen(false);setView(extra?'3d':'2d');if(extra){setCamera('overview');setOpenDoors({});setPrefs(p=>({...p,wallView:'solid'}))};setNotice(`Created “${name}”.`);return null
@@ -552,7 +589,7 @@ export default function App() {
         const src=rooms[0], added=[] as Project['layouts']
         for(const l of src.layouts){
           const ids=new Map(l.furniture.map(f=>[f.id,uid()]))
-          const items=l.furniture.map(f=>clampInside({...f,id:ids.get(f.id)!,supportId:f.supportId?ids.get(f.supportId):undefined},project))
+          const items=l.furniture.map(f=>{const item={...f,id:ids.get(f.id)!,supportId:f.supportId?ids.get(f.supportId):undefined};return apartment&&isStructural(item,ceilingAt(item,project))?item:clampInside(item,project)})
           if(items.some(i=>!i))throw new Error(`“${l.name}” contains furniture that does not fit in ${project.name} (${RW} × ${RD} cm).`)
           const restored=(items as Furniture[]).map(item=>{const support=items.find(other=>other?.id===item.supportId);return support&&canSupport(item,support)?item:{...item,supportId:undefined}})
           added.push({...l,id:uid(),name:`${l.name} (imported)`,furniture:restored,appearance:clone(l.appearance)})
@@ -570,7 +607,8 @@ export default function App() {
   const selectedWarnings=selected?warnings(selected,furniture,project):[]
   const rotate90=()=>{
     if(!selected)return
-    if(grouped){const t=clampGroup(rotateGroup(members,90),project);if(!t){setNotice('There is not enough space to rotate the sofa here.');return}updateMany(t);return}
+    if(grouped){const t=clampGroup(rotateGroup(members,90),project);if(!fits(t)){setNotice('There is not enough space to rotate the sofa here.');return}updateMany(t);return}
+    if(selected.mount==='wall'&&apartment){const t=nextEdge(selected,project);if(!t){setNotice('There is no other wall in this room for it.');return}updateFurniture(t);return}
     if(selected.mount==='wall'){const w=nextWall(selected,project);const t=w&&mountOnWall(selected,project,w,wallFrame(w,project).length/2);if(!t){setNotice('There is no other solid wall for this mirror.');return}updateFurniture(t);return}
     const fitted=clampInside({...selected,rotation:((selected.rotation+90)%360+360)%360},project)
     if(!fitted){setNotice(`There is not enough space to rotate ${selected.name} here.`);return}
@@ -582,7 +620,7 @@ export default function App() {
       const before=unionBounds(members), scaled=scaleGroup(members,w,d,h), after=unionBounds(scaled)
       // keep the sofa on its previous centre, then nudge it inside the walls
       const t=clampGroup(translate(scaled,(before.minX+before.maxX-after.minX-after.maxX)/2,(before.minY+before.maxY-after.minY-after.maxY)/2),project)
-      if(!t)return `At ${w} × ${d} cm the sofa cannot fit inside the ${RW} × ${RD} cm room at its current angle. Nothing was changed.`
+      if(!fits(t))return `At ${w} × ${d} cm the sofa cannot fit inside the ${RW} × ${RD} cm room at its current angle. Nothing was changed.`
       updateMany(t);return null
     }
     const cand={...resizeModule(selected,w,d,h)}
@@ -628,7 +666,7 @@ export default function App() {
     if(!selected||!sofaSet.length)return
     const u=unionBounds(sofaSet), cx=(u.minX+u.maxX)/2, cy=(u.minY+u.maxY)/2
     const mods=buildHaven(a,cx,cy,selected.rotation,{color:selected.color,fabric:selected.fabric==='tweed'?'tweed':'flatweave',material:selected.material})
-    const t=clampGroup(mods,project); if(!t){setNotice('That arrangement does not fit in the room.');return}
+    const t=clampGroup(mods,project); if(!fits(t)){setNotice('That arrangement does not fit in the room.');return}
     replaceSet(sofaSet,t);setSelectedId(t[0].id)
     if(t.some(m=>warnings(m,[...furniture.filter(f=>!sofaSet.includes(f)),...t],project).length))setNotice('Arrangement applied. Some sections overlap other furniture.')
   }
@@ -637,7 +675,8 @@ export default function App() {
     const depth=mirrorDepth(mount,selected.height)
     if(mount==='wall'){const t=mountNearest({...selected,mount,depth,elevation:selected.elevation||mirrorSpecs[selected.kind as keyof typeof mirrorSpecs].elevation||20},project,{x:selected.x,y:selected.y});if(!t){setNotice('There is no solid wall for this mirror.');return}updateFurniture(t);return}
     // leaving the wall: stand it on the floor just in front of where it hung
-    const wall=selected.mount==='wall'?selected.wall:undefined, off=wall?{top:[0,1],bottom:[0,-1],left:[1,0],right:[-1,0]}[wall]:[0,0]
+    const wall=selected.mount==='wall'?selected.wall:undefined, edge=apartment&&selected.mount==='wall'?findEdge(spaces,selected.edge)?.frame:null
+    const off=edge?[edge.nx,edge.ny]:wall?{top:[0,1],bottom:[0,-1],left:[1,0],right:[-1,0]}[wall]:[0,0]
     const lift=mount==='lean'?depth/2-selected.depth/2:depth/2+12
     updateFurniture({...selected,mount,depth,wall:undefined,x:selected.x+off[0]*lift,y:selected.y+off[1]*lift})
   }
@@ -646,7 +685,7 @@ export default function App() {
     const width=toCm(Number(roomDraft.width),unit),depth=toCm(Number(roomDraft.depth),unit),ceiling=toCm(Number(roomDraft.ceiling),unit)
     const {min,max,ceilingMin,ceilingMax}=ROOM_LIMITS
     if(![width,depth,ceiling].every(Number.isFinite)){setRoomError('Enter numbers for every dimension.');return}
-    if(!project.room.boundary&&(width<min||width>max||depth<min||depth>max)){setRoomError(`Width and depth must be between ${min} and ${max} cm.`);return}
+    if(!project.room.boundary&&!apartment&&(width<min||width>max||depth<min||depth>max)){setRoomError(`Width and depth must be between ${min} and ${max} cm.`);return}
     if(ceiling<ceilingMin||ceiling>ceilingMax){setRoomError(`Ceiling height must be between ${ceilingMin} and ${ceilingMax} cm.`);return}
     const res=resizeRoom(project,{width:project.room.boundary?RW:width,depth:project.room.boundary?RD:depth,ceiling})
     if('error' in res){setRoomError(res.error);return}
@@ -659,7 +698,7 @@ export default function App() {
   const applyStructural=(fn:(d:Project)=>void)=>{
     const draft=copy(project);fn(draft)
     const err=checkPolygonStructure(draft)??fitOpenings(draft); if(err){setNotice(err);return}
-    const res=resizeRoom(draft,draft.room)
+    const res=resizeRoom(draft,draft.room,project)
     if('error' in res){setNotice(res.error);return}
     if(res.overlapping.length){setRoomConfirm(res);return}
     commitRoom(res.project,res.moved,'Room updated.')
@@ -683,17 +722,20 @@ export default function App() {
   }
   const updateOpenings=(fn:(d:Project)=>void)=>{
     const draft=copy(project);fn(draft)
-    const err=fitOpenings(draft)
+    let err=fitOpenings(draft)
+    if(!err&&apartment){const before=openingClashes(project);if(openingClashes(draft).some(c=>!before.includes(c)))err='That would overlap an opening made from the other side of this wall.'}
     if(err){setNotice(err);return}
     checkpoint();setProject(draft)
   }
-  const wallColor=(wall:'all'|WallName,color:string)=>update(d=>{const walls=activeLayout(d).appearance.walls;if(wall==='all'){for(const key of ['all','top','right','bottom','left'] as const)walls[key]=color}else walls[wall]=color})
-  const floorChange=(material:FloorMaterial)=>update(d=>{const floor=activeLayout(d).appearance.floor;if(floor.material===material)return;floor.baseColor=material==='plain'&&floor.material==='plain'?floor.baseColor:floorPresets[material].color;floor.material=material})
+  // The appearance section covers every room of an apartment, so it also clears the per-room value it replaces.
+  const clearRooms=(d:Project,key:'walls'|'floor'|'surface')=>{for(const own of Object.values(activeLayout(d).appearance.spaces??{}))delete own[key]}
+  const wallColor=(wall:'all'|WallName,color:string)=>update(d=>{const walls=activeLayout(d).appearance.walls;if(apartment)clearRooms(d,'walls');if(wall==='all'){for(const key of ['all','top','right','bottom','left'] as const)walls[key]=color}else walls[wall]=color})
+  const floorChange=(material:FloorMaterial)=>update(d=>{const floor=activeLayout(d).appearance.floor;if(apartment)clearRooms(d,'floor');if(floor.material===material)return;floor.baseColor=material==='plain'&&floor.material==='plain'?floor.baseColor:floorPresets[material].color;floor.material=material})
   const rugPreset=(width:number,depth:number)=>{if(!selected||selected.kind!=='rug')return;updateFurniture({...selected,width,depth,rugShape:'rectangle'})}
   useEffect(()=>{const handler=(e:KeyboardEvent)=>{if(drafting||anyDialogOpen()||placing||addDraft||exportOpen||sizeOpen||roomConfirm||roomsOpen||newRoomOpen||wallChange)return;const target=e.target as HTMLElement;if(target.closest('input,textarea,select'))return;if((e.key==='Delete'||e.key==='Backspace')&&selected){e.preventDefault();remove()}else if(e.key==='Escape'&&(selected||pickedWall)){setSelectedId(null);setPickedWall(null)}else if(e.key.toLowerCase()==='r'&&selected&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();rotate90()}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();if(e.shiftKey)redo();else undo()}};window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler)})
   const roomDirty=roomDraft.width!==String(fromCm(RW,unit))||roomDraft.depth!==String(fromCm(RD,unit))||roomDraft.ceiling!==String(fromCm(RC,unit))
   const floor=layout.appearance.floor, floorKind=floorPresets[floor.material].kind
-  const currentWallColor=layout.appearance.walls[wallTarget]
+  const currentWallColor=layout.appearance.walls[apartment?'all':wallTarget]
   if(drafting)return <AppErrorBoundary onRecover={()=>setDrafting(false)}><Suspense fallback={<div className="view-loading">Opening Draft…</div>}>
     <Draft onBack={()=>setDrafting(false)} onCreate={(name,type,dims,extra)=>{
       const error=createNewRoom(name,type,dims,extra)
@@ -715,7 +757,7 @@ export default function App() {
       <nav className="crumbs" aria-label="Current room and design">
         <button className="crumb-rooms" onClick={()=>setRoomsOpen(true)} title="My Rooms"><House size={16}/> My Rooms</button>
         <span className="crumb-sep">/</span>
-        <button className="crumb" onClick={()=>setRoomsOpen(true)} title="Switch room"><strong>{project.name}</strong><small>{RW} × {RD} cm</small><ChevronDown size={14}/></button>
+        <button className="crumb" onClick={()=>setRoomsOpen(true)} title="Switch room"><strong>{project.name}</strong><small>{apartment?`${spaces.length} rooms`:`${RW} × ${RD} cm`}</small><ChevronDown size={14}/></button>
         <span className="crumb-sep">/</span>
         <div className="crumb-wrap"><button className="crumb crumb-design" onClick={()=>isMobile?setPanel('menu'):setDesignMenu(v=>!v)} title="Switch design"><strong>{layout.name}</strong><ChevronDown size={14}/></button>
           {designMenu&&<div className="export-menu design-menu" onMouseLeave={()=>setDesignMenu(false)}>
@@ -764,8 +806,8 @@ export default function App() {
           <div className="layout-tools"><button onClick={saveAsNewDesign}><FilePlus2 size={15}/> Save as new</button><button onClick={duplicateLayout}><Copy size={15}/> Duplicate</button><button onClick={deleteLayout}><Trash2 size={15}/> Delete</button></div>
         </div>
       </aside>
-      <main className="main-area"><div className={`canvas-header ${isMobile&&view==='3d'?'with-camera':''}`}><div><span className="eyebrow">{project.name.toUpperCase()} · CURRENT DESIGN</span><h1>{layout.name}</h1><p>{RW} × {RD} cm <span>·</span> ceiling {RC} cm <span>·</span> {furniture.length} furniture items</p></div><div className="canvas-header-actions"><button className="open-draft" disabled={!!placing} onClick={()=>{setPanel(null);setDrafting(true)}}>Draft</button><button onClick={renameDesign}>Rename design</button>{view==='3d'&&<div className="camera-switch">{([['overview','3D Overview'],['inside','Inside Room'],['top','Top View'],...(project.outdoor.visible&&project.outdoor.ground!=='none'||Object.values(project.walls).some(w=>w.type!=='solid')?[['exterior','Exterior View'] as const]:[])] as const).map(([v,label])=><button key={v} className={camera===v?'active':''} onClick={()=>{setCamera(v);setViewReset(n=>n+1)}}>{isMobile?{overview:'Overview',inside:'Inside',top:'Top',exterior:'Outside'}[v]:label}</button>)}</div>}</div></div>
-        <div className="canvas-card">{view==='2d'?<FloorPlan project={project} furniture={furniture} selectedId={selectedId} showGrid={grid} measureMode={measureMode} snap={snap} mobile={isMobile} editMode={editMode} onSelect={id=>id?pickItem(id):setSelectedId(null)} onMove={item=>updateFurniture(item,false)} onMoveMany={items=>updateMany(items,false)} onCommit={checkpoint} onAdd={(key,x,y)=>openDraftFor(key,x,y)} onRotate={rotate90} onDuplicate={duplicate} onDelete={remove} onEditSize={()=>setSizeOpen(true)} groupState={groupable?(grouped?'grouped':'ungrouped'):null} onToggleGroup={toggleGroup} openDoors={openDoors}/>:<AppErrorBoundary onRecover={()=>setView('2d')}><Suspense fallback={<div className="view-loading">Loading 3D view…</div>}><Room3D onSurface={surface=>update(d=>{const a=activeLayout(d).appearance;if(surface==='finished')delete a.surface;else a.surface=surface})} wallView={prefs.wallView} placement={placing?{session:placing,rotation:placeRot,confirmTick,snap,onDrop:finishPlacement,onCancel:()=>setPlacing(null),onStatus:setPlaceStatus}:undefined} edit={{enabled:true,selectedId,mode:editMode,snap,coarse:isCoarse,pickedWall,onSelect:id=>{setSelectedId(id);if(id)setPickedWall(null)},onPickItem:id=>{pickItem(id);setPickedWall(null)},onMove:item=>updateFurniture(item,false),onMoveMany:items=>updateMany(items,false),onCommit:checkpoint,onPickWall:w=>{setPickedWall(w);if(w)setWallTarget(w)}}} project={project} furniture={furniture} mode={camera} resetKey={viewReset} onReset={()=>setViewReset(n=>n+1)} openDoors={openDoors} onToggleDoor={id=>setOpenDoors(o=>({...o,[id]:!o[id]}))} onToggleAll={()=>setOpenDoors(o=>{const any=project.doors.some(d=>o[d.id]);return Object.fromEntries(project.doors.map(d=>[d.id,!any]))})}/></Suspense></AppErrorBoundary>}{view==='3d'&&placing&&<div className={`place-bar ${placeStatus.valid?'':'bad'}`} role="status" aria-live="polite"><span className="place-msg"><strong>{placing.proto.name}</strong>{placeStatus.valid?(placing.tap?'Move it, then tap Place here':'Release to place · Esc cancels'):placeStatus.reason}</span>{placing.tap&&<><button onClick={()=>setPlaceRot(r=>(r+90)%360)} aria-label="Rotate 90 degrees"><RotateCw size={16}/> Rotate</button><button onClick={()=>setPlacing(null)}>Cancel</button><button className="primary" disabled={!placeStatus.valid} onClick={()=>setConfirmTick(n=>n+1)}>Place here</button></>}</div>}{view==='3d'&&<div className="wall-switch-float" role="radiogroup" aria-label="Wall visibility">{([['solid','Solid walls'],['cutaway','Cutaway'],['transparent','See-through']] as [WallView,string][]).map(([v,l])=><button key={v} role="radio" aria-checked={prefs.wallView===v} className={prefs.wallView===v?'active':''} onClick={()=>setPrefs(p=>({...p,wallView:v}))}>{l}</button>)}</div>}</div>
+      <main className="main-area"><div className={`canvas-header ${isMobile&&view==='3d'?'with-camera':''}`}><div><span className="eyebrow">{project.name.toUpperCase()} · CURRENT DESIGN</span><h1>{layout.name}</h1><p>{activeSpace?<>{spaces.length} rooms <span>·</span> {activeSpace.name} selected</>:<>{RW} × {RD} cm <span>·</span> ceiling {RC} cm</>} <span>·</span> {furniture.length} furniture items</p></div><div className="canvas-header-actions"><button className="open-draft" disabled={!!placing} onClick={()=>{setPanel(null);setDrafting(true)}}>Draft</button><button onClick={renameDesign}>Rename design</button>{view==='3d'&&<div className="camera-switch">{([['overview','3D Overview'],['inside','Inside Room'],['top','Top View'],...(project.outdoor.visible&&project.outdoor.ground!=='none'||Object.values(project.walls).some(w=>w.type!=='solid')?[['exterior','Exterior View'] as const]:[])] as const).map(([v,label])=><button key={v} className={camera===v?'active':''} onClick={()=>{setCamera(v);setViewReset(n=>n+1)}}>{isMobile?{overview:'Overview',inside:'Inside',top:'Top',exterior:'Outside'}[v]:label}</button>)}</div>}</div></div>
+        <div className="canvas-card">{view==='2d'?<FloorPlan project={project} furniture={furniture} selectedId={selectedId} showGrid={grid} measureMode={measureMode} snap={snap} mobile={isMobile} editMode={editMode} onSelect={id=>id?pickItem(id):setSelectedId(null)} onMove={item=>updateFurniture(item,false)} onMoveMany={items=>updateMany(items,false)} onCommit={checkpoint} onAdd={(key,x,y)=>openDraftFor(key,x,y)} onRotate={rotate90} onDuplicate={duplicate} onDelete={remove} onEditSize={()=>setSizeOpen(true)} groupState={groupable?(grouped?'grouped':'ungrouped'):null} onToggleGroup={toggleGroup} openDoors={openDoors} {...spaceProps}/>:<AppErrorBoundary onRecover={()=>setView('2d')}><Suspense fallback={<div className="view-loading">Loading 3D view…</div>}><Room3D {...spaceProps} onSurface={surface=>update(d=>{if(apartment)clearRooms(d,'surface');const a=activeLayout(d).appearance;if(surface==='finished')delete a.surface;else a.surface=surface})} wallView={prefs.wallView} placement={placing?{session:placing,rotation:placeRot,confirmTick,snap,onDrop:finishPlacement,onCancel:()=>setPlacing(null),onStatus:setPlaceStatus}:undefined} edit={{enabled:true,selectedId,mode:editMode,snap,coarse:isCoarse,pickedWall,onSelect:id=>{setSelectedId(id);if(id)setPickedWall(null)},onPickItem:id=>{pickItem(id);setPickedWall(null)},onMove:item=>updateFurniture(item,false),onMoveMany:items=>updateMany(items,false),onCommit:checkpoint,onPickWall:w=>{setPickedWall(w);if(w)setWallTarget(w)}}} project={project} furniture={furniture} mode={camera} resetKey={viewReset} onReset={()=>setViewReset(n=>n+1)} openDoors={openDoors} onToggleDoor={id=>setOpenDoors(o=>({...o,[id]:!o[id]}))} onToggleAll={()=>setOpenDoors(o=>{const any=project.doors.some(d=>o[d.id]);return Object.fromEntries(project.doors.map(d=>[d.id,!any]))})}/></Suspense></AppErrorBoundary>}{view==='3d'&&placing&&<div className={`place-bar ${placeStatus.valid?'':'bad'}`} role="status" aria-live="polite"><span className="place-msg"><strong>{placing.proto.name}</strong>{placeStatus.valid?(placing.tap?'Move it, then tap Place here':'Release to place · Esc cancels'):placeStatus.reason}</span>{placing.tap&&<><button onClick={()=>setPlaceRot(r=>(r+90)%360)} aria-label="Rotate 90 degrees"><RotateCw size={16}/> Rotate</button><button onClick={()=>setPlacing(null)}>Cancel</button><button className="primary" disabled={!placeStatus.valid} onClick={()=>setConfirmTick(n=>n+1)}>Place here</button></>}</div>}{view==='3d'&&<div className="wall-switch-float" role="radiogroup" aria-label="Wall visibility">{([['solid','Solid walls'],['cutaway','Cutaway'],['transparent','See-through']] as [WallView,string][]).map(([v,l])=><button key={v} role="radio" aria-checked={prefs.wallView===v} className={prefs.wallView===v?'active':''} onClick={()=>setPrefs(p=>({...p,wallView:v}))}>{l}</button>)}</div>}</div>
         {view==='2d'&&isMobile&&selected&&<div className="mobile-object-bar" role="toolbar" aria-label={`${selected.name} tools`}>
           <button className={editMode==='move'?'active':''} aria-pressed={editMode==='move'} onClick={()=>setEditMode('move')}><Move size={18}/><span>Move</span></button>
           <button className={editMode==='resize'?'active':''} aria-pressed={editMode==='resize'} disabled={selected.mount==='wall'||grouped} onClick={()=>setEditMode('resize')}><Maximize2 size={18}/><span>Resize</span></button>
@@ -795,8 +837,8 @@ export default function App() {
         <div className="canvas-footer">{view==='2d'?<><button className={grid?'enabled':''} onClick={()=>setGrid(v=>!v)}><Grid3X3 size={16}/> Grid</button><button className={snap?'enabled':''} onClick={()=>setSnap(v=>!v)}><Check size={16}/> Snap to grid & walls</button><div className="measure-switch" role="radiogroup" aria-label="Measurements"><span><Ruler size={15}/> Measurements</span>{(['off','selected','all'] as MeasureMode[]).map(m=><button key={m} role="radio" aria-checked={measureMode===m} className={measureMode===m?'active':''} onClick={()=>setPrefs(p=>({...p,measureMode:m}))}>{m==='off'?'Off':m==='selected'?'Selected':'All'}</button>)}</div></>:<span><View size={16}/> {selected?'Drag the selected item to move it · Done to release the camera':(prefs.wallView==='solid'&&(camera==='overview'||camera==='exterior')?'Walls are solid — choose Inside Room, Top View or Cutaway to see in · Drag to orbit':'Tap an item to edit it · Drag empty space to orbit · Scroll to zoom')}</span>}<span className="scale-note">All dimensions in centimeters</span></div>
       </main>
       <aside className={`sidebar right-sidebar ${panel==='inspector'?'sheet-open':''}`} aria-label={selected?'Furniture properties':'Room settings'}>
-        <div className="sheet-head"><span className="sheet-grip"/><strong>{selected?selected.name:'Room settings'}</strong><button onClick={()=>setPanel(null)} aria-label="Close"><X size={18}/></button></div>
-        <div className="side-heading settings-heading"><span className="eyebrow">INSPECTOR</span><h2>{selected?'Object settings':'Room settings'}</h2><p>{selected?'Edit this item precisely.':`Shared by every design in ${project.name}.`}</p></div>
+        <div className="sheet-head"><span className="sheet-grip"/><strong>{selected?selected.name:apartment?'Apartment':'Room settings'}</strong><button onClick={()=>setPanel(null)} aria-label="Close"><X size={18}/></button></div>
+        <div className="side-heading settings-heading"><span className="eyebrow">INSPECTOR</span><h2>{selected?'Object settings':apartment?'Apartment':'Room settings'}</h2><p>{selected?'Edit this item precisely.':apartment?'Tap a room on the plan or in the list.':`Shared by every design in ${project.name}.`}</p></div>
         {selected?<div className="settings-content"><div className="selected-preview"><span className="selected-icon">{LibraryPreview({kind:selected.kind,color:selected.color,accent:selected.accent})??(()=>{const Icon=icons[selected.kind];return <Icon size={26}/>})()}</span><div><strong>{asm?`Grouped assembly · ${members.length} parts`:selected.name}</strong><small>{asm?'Selected as a whole — Edit Parts to pick one':catalog.find(c=>c.kind===selected.kind)?.name}</small></div></div>
           {groupable&&<div className="group-switch"><span className="mini-label">Sections</span><Segmented value={grouped?'group':'free'} options={[{value:'group',label:<><Group size={14}/> Grouped</>},{value:'free',label:<><Ungroup size={14}/> Ungrouped</>}]} onChange={v=>{if((v==='group')!==grouped)toggleGroup()}}/><small>{grouped?'All sections move and rotate together.':'Each section moves, rotates and resizes on its own.'}</small></div>}
           {!asm&&<label className="text-field"><span>Furniture name</span><input value={selected.name} onChange={e=>updateField('name',e.target.value)}/></label>}
@@ -817,8 +859,8 @@ export default function App() {
           {isMirrorKind(selected.kind)&&(()=>{const sp=mirrorSpecs[selected.kind as keyof typeof mirrorSpecs];return <div className="field-group mirror-panel"><h3>Mirror</h3>
             {sp.mounts.length>1&&<><span className="mini-label">Mounting</span><Segmented value={selected.mount??sp.mounts[0]} options={sp.mounts.map(m=>({value:m,label:m==='wall'?'Wall':m==='free'?'Freestanding':'Leaning'}))} onChange={setMount}/></>}
             {selected.mount==='wall'&&<>
-              <span className="mini-label">Wall</span><Segmented value={selected.wall??'top'} options={(['top','right','bottom','left'] as WallName[]).map(w=>({value:w,label:project.walls[w].type==='solid'?cap(w):`${cap(w)} ·`}))} onChange={w=>{if(project.walls[w].type!=='solid'){setNotice(`The ${w} side is ${project.walls[w].type==='glass'?'a glass wall':'open'} — mirrors need a solid wall.`);return}const t=mountOnWall(selected,project,w,wallFrame(w,project).length/2);if(t)updateFurniture(t)}}/>
-              <div className="field-grid spaced"><NumberField label={`Centre from ${selected.wall==='left'||selected.wall==='right'?'top':'left'}`} value={selected.along??0} min={0} max={Math.max(RW,RD)} onChange={v=>{const t=mountOnWall(selected,project,selected.wall,v);if(t)updateFurniture(t)}}/><NumberField label="Bottom above floor" value={selected.elevation??0} min={0} max={RC} onChange={v=>{const t=mountOnWall({...selected,elevation:v},project);if(t)updateFurniture(t)}}/></div>
+              {apartment?(()=>{const host=findEdge(spaces,selected.edge);return host&&<label className="modal-text-field"><span>Wall in {host.space.name}</span><select value={selected.edge} onChange={e=>{const t=mountOnWall({...selected,edge:e.target.value},project,'top',spaceFrames(host.space)[host.space.wallIds.indexOf(e.target.value)].length/2);if(t)updateFurniture(t);else setNotice('It does not fit on that wall.')}}>{host.space.wallIds.map((w,i)=><option key={w} value={w}>Wall {i+1}</option>)}</select></label>})():<><span className="mini-label">Wall</span><Segmented value={selected.wall??'top'} options={(['top','right','bottom','left'] as WallName[]).map(w=>({value:w,label:project.walls[w].type==='solid'?cap(w):`${cap(w)} ·`}))} onChange={w=>{if(project.walls[w].type!=='solid'){setNotice(`The ${w} side is ${project.walls[w].type==='glass'?'a glass wall':'open'} — mirrors need a solid wall.`);return}const t=mountOnWall(selected,project,w,wallFrame(w,project).length/2);if(t)updateFurniture(t)}}/></>}
+              <div className="field-grid spaced"><NumberField label={apartment?'Centre along wall':`Centre from ${selected.wall==='left'||selected.wall==='right'?'top':'left'}`} value={selected.along??0} min={0} max={Math.max(RW,RD)} onChange={v=>{const t=mountOnWall(selected,project,selected.wall,v);if(t)updateFurniture(t)}}/><NumberField label="Bottom above floor" value={selected.elevation??0} min={0} max={RC} onChange={v=>{const t=mountOnWall({...selected,elevation:v},project);if(t)updateFurniture(t)}}/></div>
             </>}
             <span className="mini-label">Frame</span>
             <div className="material-options">{sp.frames.map(n=><button key={n} className={!selected.frameless&&selected.color===frameColors[n]?'active':''} onClick={()=>update(d=>{const f=activeLayout(d).furniture.find(f=>f.id===selected.id);if(f){f.color=frameColors[n];f.frameless=false}})}><span style={{background:frameColors[n]}}/>{n}</button>)}
@@ -884,14 +926,15 @@ export default function App() {
           {members.some(f=>f.part)&&<PartsPanel members={furniture.filter(f=>f.groupId===selected.groupId)} selectedId={selected.id} grouped={grouped} onSelect={setSelectedId} onToggleGroup={toggleGroup} onDeletePart={id=>removeIds([id])} onColor={(ids,patch)=>update(d=>{for(const f of activeLayout(d).furniture)if(ids.includes(f.id))Object.assign(f,patch)})}/>}
           <div className="object-actions"><button onClick={duplicate}><Copy size={16}/> Duplicate</button><button className="danger" onClick={remove}><Trash2 size={16}/> Delete</button></div>
         </div>:<div className="settings-content room-settings">
-          <div className="room-dims">
+          {activeSpace&&<ApartmentPanel project={project} activeSpaceId={activeSpace.id} onSelectSpace={setSpaceId} update={update} onStructural={applyStructural}/>}
+          {!apartment&&<div className="room-dims">
             <div className="room-dims-head"><LayoutGrid size={17}/><strong>Room Dimensions</strong><span className="unit-toggle"><Segmented value={unit} options={[{value:'cm',label:'cm'},{value:'m',label:'m'}]} onChange={setUnit}/></span></div>
             <form className="room-dims-grid" onSubmit={e=>{e.preventDefault();applyRoom()}}>
               {(project.room.boundary?(['ceiling'] as const):(['width','depth','ceiling'] as const)).map(key=><label key={key} className="number-field"><span>{key==='ceiling'?'Ceiling':cap(key)}</span><div><input type="number" inputMode="decimal" value={roomDraft[key]} onChange={e=>{setRoomDraft(d=>({...d,[key]:e.target.value}));setRoomError('')}}/><small>{unit}</small></div></label>)}
               {roomDirty&&<div className="room-dims-actions"><button type="button" className="ghost-button" onClick={()=>{setRoomDraft({width:String(fromCm(RW,unit)),depth:String(fromCm(RD,unit)),ceiling:String(fromCm(RC,unit))});setRoomError('')}}>Reset</button><button type="submit" className="primary-button small">Apply</button></div>}
             </form>
             {roomError&&<div className="inline-error"><CircleAlert size={15}/>{roomError}</div>}
-          </div>
+          </div>}
           {hasOldBedroomLayout(project)&&<div className="field-group fix-card"><h3>Corrected layout available</h3><p className="field-note">This room still has the earlier arrangement (Bed → Desk → Bed). Apply the corrected Desk → Bed → Desk → Bed layout. A backup design is created first.</p><button className="primary-button" onClick={()=>applyCorrectedLayout(project.id)}>Apply Corrected Bedroom Layout</button></div>}
           <div className="field-group wall-vis"><h3>3D Wall Visibility <small>viewing only</small></h3>
             <div className="finish-cards wall-vis-cards" role="radiogroup" aria-label="3D wall visibility">
@@ -899,21 +942,21 @@ export default function App() {
             </div>
             <small className="field-note">Doors, windows and glass walls keep their own transparency. Use Inside Room to look around with solid walls.</small>
           </div>
-          {project.room.boundary?<PolygonStructure project={project} onOpenings={updateOpenings} onStructural={applyStructural}/>:<RoomStructure project={project} unit={unit} onOpenings={updateOpenings} onWallType={changeWallType} onStructural={applyStructural}/>}
+          {project.room.boundary||apartment?<PolygonStructure project={project} spaceId={activeSpace?.id} onOpenings={updateOpenings} onStructural={applyStructural}/>:<RoomStructure project={project} unit={unit} onOpenings={updateOpenings} onWallType={changeWallType} onStructural={applyStructural}/>}
         </div>}
-        <div className="appearance-section"><div className="appearance-title"><Paintbrush size={18}/><div><strong>Room Appearance</strong><small>Saved for this design only</small></div></div>
+        <div className="appearance-section"><div className="appearance-title"><Paintbrush size={18}/><div><strong>{apartment?'All Rooms':'Room Appearance'}</strong><small>Saved for this design only</small></div></div>
           <div className="field-group"><h3>Walls</h3>
-            <div className="wall-targets">{(['all',...WALLS] as const).map(w=><button key={w} className={wallTarget===w?'active':''} onClick={()=>setWallTarget(w)}><span style={{background:layout.appearance.walls[w]}}/>{w==='all'?'All':cap(w)}</button>)}</div>
-            <div className="wall-presets">{Object.entries(wallPresets).map(([name,color])=><button key={name} title={name} className={currentWallColor.toLowerCase()===color?'active':''} onClick={()=>wallColor(wallTarget,color)}><span style={{background:color}}/>{name}</button>)}</div>
-            <label className="color-field"><span>Custom {wallTarget==='all'?'wall':`${wallTarget} wall`} color</span><input aria-label="Custom wall color" type="color" value={currentWallColor} onChange={e=>wallColor(wallTarget,e.target.value)}/></label>
+            {!apartment&&<div className="wall-targets">{(['all',...WALLS] as const).map(w=><button key={w} className={wallTarget===w?'active':''} onClick={()=>setWallTarget(w)}><span style={{background:layout.appearance.walls[w]}}/>{w==='all'?'All':cap(w)}</button>)}</div>}
+            <div className="wall-presets">{Object.entries(wallPresets).map(([name,color])=><button key={name} title={name} className={currentWallColor.toLowerCase()===color?'active':''} onClick={()=>wallColor(apartment?'all':wallTarget,color)}><span style={{background:color}}/>{name}</button>)}</div>
+            <label className="color-field"><span>Custom {apartment||wallTarget==='all'?'wall':`${wallTarget} wall`} color</span><input aria-label="Custom wall color" type="color" value={currentWallColor} onChange={e=>wallColor(apartment?'all':wallTarget,e.target.value)}/></label>
           </div>
-          <FinishPanel layout={layout} target={wallTarget} update={update}/>
-          <CeilingPanel layout={layout} update={update} height={RC} onHeight={v=>{if(!Number.isFinite(v)||v<ROOM_LIMITS.ceilingMin||v>ROOM_LIMITS.ceilingMax)return;if(v!==RC)applyStructural(d=>{d.room.ceiling=v})}}/>
+          {!apartment&&<FinishPanel layout={layout} target={wallTarget} update={update}/>}
+          <CeilingPanel layout={layout} update={update} height={RC} onHeight={v=>{if(!Number.isFinite(v)||v<ROOM_LIMITS.ceilingMin||v>ROOM_LIMITS.ceilingMax)return;if(v!==RC)applyStructural(d=>{if(apartment)for(const r of spaces)setSpaceCeiling(d,r.id,v);else d.room.ceiling=v})}}/>
           <div className="field-group"><h3>Flooring</h3>
             <div className="floor-gallery">{(Object.keys(floorPresets) as FloorMaterial[]).map(key=>{const active=floor.material===key;const color=key==='plain'&&active?floor.baseColor:floorPresets[key].color;return <button key={key} className={`floor-card ${active?'active':''}`} onClick={()=>floorChange(key)} aria-pressed={active} title={floorPresets[key].name}>
               <span className="floor-swatch" style={{backgroundImage:`url(${floorDataUrl(key,color)})`}}>{active&&<i><Check size={11} strokeWidth={3}/></i>}</span><span className="floor-name">{floorPresets[key].name}</span></button>})}</div>
-            {floorKind==='wood'&&<Segmented value={floor.direction} options={[{value:'horizontal',label:'Horizontal planks'},{value:'vertical',label:'Vertical planks'}]} onChange={v=>update(d=>{activeLayout(d).appearance.floor.direction=v})}/>}
-            {floorKind==='plain'&&<label className="color-field"><span>Floor color</span><input aria-label="Floor color" type="color" value={floor.baseColor} onChange={e=>update(d=>{activeLayout(d).appearance.floor.baseColor=e.target.value})}/></label>}
+            {floorKind==='wood'&&<Segmented value={floor.direction} options={[{value:'horizontal',label:'Horizontal planks'},{value:'vertical',label:'Vertical planks'}]} onChange={v=>update(d=>{if(apartment)clearRooms(d,'floor');activeLayout(d).appearance.floor.direction=v})}/>}
+            {floorKind==='plain'&&<label className="color-field"><span>Floor color</span><input aria-label="Floor color" type="color" value={floor.baseColor} onChange={e=>update(d=>{if(apartment)clearRooms(d,'floor');activeLayout(d).appearance.floor.baseColor=e.target.value})}/></label>}
           </div>
         </div>
       </aside>
@@ -964,7 +1007,7 @@ export default function App() {
       onDownload2D={async e=>{const ok=await export2D(project,{dimensions:e.kind==='dimensioned',include:e.include,detail:e.detail});if(ok)setNotice('Floor plan image downloaded.','success');else setNotice('The floor plan image could not be created.','error');return ok}}
       onModel={()=>{setExportOpen(false);setModelExportOpen(true)}}
       onDownload3D={()=>{setExportOpen(false);if(view!=='3d'){setView('3d');setTimeout(()=>{if(!export3D(project))setNotice('Open the 3D view, then export again.','error')},1200)}else if(!export3D(project))setNotice('Open the 3D view before exporting its screenshot.','error')}}/>}
-    {addDraft&&(()=>{const ce=catalogEntry(addDraft.kind,addDraft.presetId);return <AddFurnitureModal key={addDraft.presetId??addDraft.kind} kind={addDraft.kind} presetId={addDraft.presetId} roomName={project.name} maxSide={maxSide} ceiling={RC} preview={LibraryPreview({kind:addDraft.kind,color:ce.color,accent:ce.accent})??(()=>{const Icon=icons[addDraft.kind];return <Icon size={24} strokeWidth={1.6}/>})()} onAdd={addFromDraft} onPlace3D={o=>{startPlacement(addDraft.kind,addDraft.presetId,true,o);return null}} onClose={()=>setAddDraft(null)}/>})()}
+    {addDraft&&(()=>{const ce=catalogEntry(addDraft.kind,addDraft.presetId);return <AddFurnitureModal key={addDraft.presetId??addDraft.kind} kind={addDraft.kind} presetId={addDraft.presetId} roomName={roomName} maxSide={maxSide} ceiling={RC} preview={LibraryPreview({kind:addDraft.kind,color:ce.color,accent:ce.accent})??(()=>{const Icon=icons[addDraft.kind];return <Icon size={24} strokeWidth={1.6}/>})()} onAdd={addFromDraft} onPlace3D={o=>{startPlacement(addDraft.kind,addDraft.presetId,true,o);return null}} onClose={()=>setAddDraft(null)}/>})()}
     {sizeOpen&&selected&&selected.kind==='wardrobe-lux'&&grouped&&<LuxSizeModal sections={luxSections(luxSet)} maxSide={maxSide} ceiling={RC} onApply={updateLux} onClose={()=>setSizeOpen(false)}/>}
     {sizeOpen&&selected&&!(selected.kind==='wardrobe-lux'&&grouped)&&<EditSizeModal item={grouped?{...selected,name:'Cloud Haven Sofa',...groupSize(members)}:selected} maxSide={maxSide} ceiling={RC} onApply={applySize} onClose={()=>setSizeOpen(false)}/>}
     {roomConfirm&&<Modal title="Some furniture will overlap" subtitle="The room changed, but not every item could find a free spot." onClose={()=>setRoomConfirm(null)}>

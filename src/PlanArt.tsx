@@ -10,6 +10,8 @@ import { isLux, luxCornerOutline, luxMirror, luxOf, luxRunLayout } from './wardr
 import { FixtureArt, PartArt, WallArtPlan } from './PlanFixtures'
 import { isArtKind, isCeilingKind } from './fixtures'
 import { floorDataUrl, GROUND_CM, groundDataUrl, TILE_CM } from './textures'
+import { holesOn, isApartment, wallOutline } from './apartment/walls'
+import { interiorPoint, slabAt, spaceArea, spaceLook, wallsOf } from './apartment/rooms'
 
 export function tint(hex: string, factor: number) {
   const n=parseInt(hex.replace('#',''),16)
@@ -18,15 +20,30 @@ export function tint(hex: string, factor: number) {
 }
 const WALLS: WallName[] = ['top','right','bottom','left']
 
+function FloorPattern({ id, floor }: { id: string; floor: Appearance['floor'] }) {
+  const rotate = floorPresets[floor.material].kind === 'wood' && floor.direction === 'vertical'
+  return <pattern id={id} width={TILE_CM} height={TILE_CM} patternUnits="userSpaceOnUse" patternTransform={rotate ? 'rotate(90)' : undefined}>
+    <image href={floorDataUrl(floor.material, floor.baseColor)} width={TILE_CM} height={TILE_CM} preserveAspectRatio="none" />
+  </pattern>
+}
+
+/** Name and floor area of every apartment room; drawn above the furniture so no room goes unnamed. */
+export function RoomLabels({ project, k = 1 }: { project: Project; k?: number }) {
+  if (!isApartment(project)) return null
+  return <g pointerEvents="none" textAnchor="middle" style={{ paintOrder: 'stroke' }} stroke="#fbfaf7" strokeWidth={3 * k} strokeLinejoin="round">
+    {project.room.spaces!.map(space => { const at = interiorPoint(space); return <g key={space.id}>
+      <text x={at.x} y={at.y - 2 * k} fontSize={12 * k} fontWeight={700} fill="#314c49">{space.name}</text>
+      <text x={at.x} y={at.y + 11 * k} fontSize={10 * k} fill="#5f6b63">{(spaceArea(space) / 10000).toFixed(1)} m²</text>
+    </g> })}
+  </g>
+}
+
 /** Pattern definitions used by the plan (floor texture, grid, rug weave). */
 export function PlanDefs({ appearance, prefix = 'p', outdoor }: { appearance: Appearance; prefix?: string; outdoor?: Outdoor }) {
-  const floor = appearance.floor, kind = floorPresets[floor.material].kind
-  const rotate = kind === 'wood' && floor.direction === 'vertical'
+  const floor = appearance.floor
   return <defs>
     <pattern id={`${prefix}-grid`} width="20" height="20" patternUnits="userSpaceOnUse"><path d="M 20 0 L 0 0 0 20" fill="none" stroke="#5d665f" strokeOpacity=".16" strokeWidth=".6" /></pattern>
-    <pattern id={`${prefix}-floor`} width={TILE_CM} height={TILE_CM} patternUnits="userSpaceOnUse" patternTransform={rotate ? 'rotate(90)' : undefined}>
-      <image href={floorDataUrl(floor.material, floor.baseColor)} width={TILE_CM} height={TILE_CM} preserveAspectRatio="none" />
-    </pattern>
+    <FloorPattern id={`${prefix}-floor`} floor={floor} />
     {outdoor && outdoor.ground !== 'none' && <pattern id={`${prefix}-ground`} width={GROUND_CM} height={GROUND_CM} patternUnits="userSpaceOnUse">
       <image href={groundDataUrl(outdoor.ground, outdoor.color)} width={GROUND_CM} height={GROUND_CM} preserveAspectRatio="none" />
     </pattern>}
@@ -41,17 +58,18 @@ export function PlanDefs({ appearance, prefix = 'p', outdoor }: { appearance: Ap
 const FRAME_COLORS = { none: '#9fc3d0', black: '#2e3134', white: '#f4f4f2', aluminum: '#a9adb1' }
 /** Floor, outdoor ground, grid, walls (solid / glass / open) with every door and
  *  window, and architectural annotations. `k` is plan units per screen pixel. */
-export function RoomShell({ project, appearance, showGrid, showMeasurements, k = 1, prefix = 'p', onBackgroundDown, openDoors }:
-  { project: Project; appearance: Appearance; showGrid: boolean; showMeasurements: boolean; k?: number; prefix?: string; onBackgroundDown?: (e: React.PointerEvent<SVGRectElement>) => void; openDoors?: Record<string, boolean> }) {
+export function RoomShell({ project, appearance, showGrid, showMeasurements, k = 1, prefix = 'p', onBackgroundDown, openDoors, activeSpaceId }:
+  { project: Project; appearance: Appearance; showGrid: boolean; showMeasurements: boolean; k?: number; prefix?: string; onBackgroundDown?: (e: React.PointerEvent<SVGElement>) => void; openDoors?: Record<string, boolean>; activeSpaceId?: string | null }) {
   const { width: W, depth: D } = project.room
   const { doors, windows, ac } = project
   const ext = exterior(project)
   const adj = (wall: WallName): [WallName, WallName] => wall === 'top' || wall === 'bottom' ? ['left', 'right'] : ['top', 'bottom']
   const walls: ReactNode[] = []
-  const boundary = project.room.boundary
+  const apartment = isApartment(project), spaces = apartment ? project.room.spaces! : []
+  const boundary = apartment ? undefined : project.room.boundary
   const outline = (pts: readonly import('./geometry').Point[]) => pts.map(p => p.x+' '+p.y).join('L')
   const floorPath = boundary ? [boundary.vertices, ...(boundary.holes ?? [])].map(p => 'M'+outline(p)+'Z').join(' ') : ''
-  for (const wall of boundary ? [] : WALLS) {
+  for (const wall of boundary || apartment ? [] : WALLS) {
     const spec = project.walls[wall], L = wallFrame(wall, project).length
     if (spec.type === 'open') {
       const p1 = wallPoint(wall, project, 0), p2 = wallPoint(wall, project, L)
@@ -90,6 +108,21 @@ export function RoomShell({ project, appearance, showGrid, showMeasurements, k =
       </g>)
     })
   }
+  // Apartment walls: each physical wall once, shared or not, with its doorways left open.
+  const pieces = apartment ? wallsOf(project) : []
+  for (const wall of pieces) {
+    const length = Math.hypot(wall.b.x - wall.a.x, wall.b.y - wall.a.y)
+    const cuts = holesOn(wall, project).filter(h => h.bottom < 1).sort((a, b) => a.start - b.start)
+    const solid: [number, number][] = []; let cur = 0
+    for (const h of cuts) { solid.push([cur, h.start]); cur = Math.max(cur, h.start + h.width) }
+    solid.push([cur, length])
+    solid.filter(([a, b]) => b - a > .1).forEach(([a, b], i) => walls.push(<path key={wall.id + ':' + i} d={'M' + outline(wallOutline(wall, pieces, a, b)) + 'Z'} fill={spaceLook(appearance, wall.spaces[0]).walls} stroke="#647169" strokeWidth={.8} />))
+  }
+  /** Where an opening is drawn, as a distance into the hosting room: the two wall faces and the middle. */
+  const faces = (o: { edge?: string; start: number; width: number }) => {
+    const slab = apartment && o.edge ? slabAt(project, o.edge, o.start, o.start + o.width) : null
+    return slab ? { lo: slab.lo, hi: slab.hi, mid: (slab.lo + slab.hi) / 2, t: slab.hi - slab.lo } : null
+  }
   const fs = 11 * k
   const label = (wall: WallName, along: number, out: number, text: string, color: string, weight = 600) => {
     const pt = wallPoint(wall, project, along, -out)
@@ -97,19 +130,24 @@ export function RoomShell({ project, appearance, showGrid, showMeasurements, k =
     return <text key={`${wall}${along}${text}`} x={pt.x} y={pt.y} textAnchor="middle" dominantBaseline="middle" fontSize={fs} fontWeight={weight} fill={color} transform={vertical ? `rotate(-90 ${pt.x} ${pt.y})` : undefined}>{text}</text>
   }
   const doorArt = doors.map(d => {
-    const open = openDoors?.[d.id] ?? true, T = openingThickness(project, d)
+    const open = openDoors?.[d.id] ?? true, face = faces(d), T = face?.t ?? openingThickness(project, d)
+    const at = (along: number, inward = 0) => openingPoint(project, d, along, (face?.mid ?? 0) + inward)
     if (d.kind === 'sliding') {
       const half = d.width / 2 + 3, off = T / 4, toStart = d.hinge === 'start'
       const aStart = toStart ? d.start : d.start + d.width - half
-      const pA = [openingPoint(project, d, aStart, -off), openingPoint(project, d, aStart + half, -off)]
+      const pA = [at(aStart, -off), at(aStart + half, -off)]
       const bStart = open === toStart ? d.start + 2 : d.start + d.width - half
-      const pB = [openingPoint(project, d, bStart, off), openingPoint(project, d, bStart + half, off)]
+      const pB = [at(bStart, off), at(bStart + half, off)]
       return <g key={d.id}>
         <line x1={pA[0].x} y1={pA[0].y} x2={pA[1].x} y2={pA[1].y} stroke="#5d8fa3" strokeWidth={3} />
         <line x1={pB[0].x} y1={pB[0].y} x2={pB[1].x} y2={pB[1].y} stroke="#5d8fa3" strokeWidth={3} />
       </g>
     }
-    const g = doorGeometry(project, d)
+    const line = doorGeometry(project, d)
+    // In an apartment the leaf hangs on the wall face it opens from.
+    const shift = face ? openingPoint(project, d, 0, line.sign > 0 ? face.hi : face.lo) : null, base = face ? openingPoint(project, d, 0) : null
+    const move = (p: { x: number; y: number }) => shift && base ? { x: p.x + shift.x - base.x, y: p.y + shift.y - base.y } : p
+    const g = { hinge: move(line.hinge), free: move(line.free), leafTip: move(line.leafTip) }
     const cross = (g.free.x - g.hinge.x) * (g.leafTip.y - g.hinge.y) - (g.free.y - g.hinge.y) * (g.leafTip.x - g.hinge.x)
     const leaf = d.kind === 'glass' ? '#5d8fa3' : '#8f765e'
     return <g key={d.id}>
@@ -120,10 +158,10 @@ export function RoomShell({ project, appearance, showGrid, showMeasurements, k =
     </g>
   })
   const windowArt = windows.map(win => {
-    const T = openingThickness(project, win)
-    const A = openingPoint(project, win, win.start), B = openingPoint(project, win, win.start + win.width)
-    const A1 = openingPoint(project, win, win.start, -1.6), B1 = openingPoint(project, win, win.start + win.width, -1.6)
-    const A2 = openingPoint(project, win, win.start, 1.6), B2 = openingPoint(project, win, win.start + win.width, 1.6)
+    const face = faces(win), T = face?.t ?? openingThickness(project, win), m = face?.mid ?? 0
+    const A = openingPoint(project, win, win.start, m), B = openingPoint(project, win, win.start + win.width, m)
+    const A1 = openingPoint(project, win, win.start, m - 1.6), B1 = openingPoint(project, win, win.start + win.width, m - 1.6)
+    const A2 = openingPoint(project, win, win.start, m + 1.6), B2 = openingPoint(project, win, win.start + win.width, m + 1.6)
     return <g key={win.id}>
       <line x1={A.x} y1={A.y} x2={B.x} y2={B.y} stroke="#e4f1f6" strokeWidth={T} />
       <line x1={A1.x} y1={A1.y} x2={B1.x} y2={B1.y} stroke="#6da2b7" strokeWidth={1} />
@@ -131,7 +169,7 @@ export function RoomShell({ project, appearance, showGrid, showMeasurements, k =
     </g>
   })
   let acArt: ReactNode = null
-  if (ac) {
+  if (ac && !apartment) {
     const I = wallInset(project, ac.wall)
     const pts = [[0, I], [ac.width, I], [ac.width, I + 22], [0, I + 22]].map(([a0, n]) => wallPoint(ac.wall, project, ac.start + a0, n))
     const mid = wallPoint(ac.wall, project, ac.start + ac.width / 2, I + 11)
@@ -143,9 +181,16 @@ export function RoomShell({ project, appearance, showGrid, showMeasurements, k =
   return <>
     <rect x={-bigW} y={-bigD} width={bigW * 2 + W} height={bigD * 2 + D} fill="transparent" className="plan-background" onPointerDown={onBackgroundDown} />
     {ext && <rect x={ext.left} y={ext.top} width={ext.right - ext.left} height={ext.bottom - ext.top} fill={`url(#${prefix}-ground)`} className="plan-background" onPointerDown={onBackgroundDown} />}
-    {boundary ? <path d={floorPath} fillRule="evenodd" fill={'url(#'+prefix+'-floor)'} pointerEvents="none" /> : <rect x="0" y="0" width={W} height={D} fill={'url(#'+prefix+'-floor)'} className="plan-background" onPointerDown={onBackgroundDown} />}
+    {apartment ? <>
+      <defs>{spaces.map((space, i) => <FloorPattern key={space.id} id={`${prefix}-floor-${i}`} floor={spaceLook(appearance, space.id).floor} />)}</defs>
+      {spaces.map((space, i) => { const d = [space.pts, ...(space.holes ?? [])].map(p => 'M' + outline(p) + 'Z').join(' '); return <g key={space.id}>
+        <path d={d} fillRule="evenodd" fill={`url(#${prefix}-floor-${i})`} className="plan-background" data-space={space.id} onPointerDown={onBackgroundDown} />
+        {showGrid && <path d={d} fillRule="evenodd" fill={`url(#${prefix}-grid)`} pointerEvents="none" />}
+        {space.id === activeSpaceId && <path d={d} fill="#2f6b5a" fillOpacity=".07" stroke="#2f6b5a" strokeWidth={2 * k} strokeDasharray={`${8 * k} ${5 * k}`} pointerEvents="none" />}
+      </g> })}
+    </> : boundary ? <path d={floorPath} fillRule="evenodd" fill={'url(#'+prefix+'-floor)'} pointerEvents="none" /> : <rect x="0" y="0" width={W} height={D} fill={'url(#'+prefix+'-floor)'} className="plan-background" onPointerDown={onBackgroundDown} />}
     {showGrid && boundary && <path d={floorPath} fillRule="evenodd" fill={'url(#'+prefix+'-grid)'} pointerEvents="none" />}
-    {showGrid && !boundary && <rect width={W} height={D} fill={`url(#${prefix}-grid)`} pointerEvents="none" />}
+    {showGrid && !boundary && !apartment && <rect width={W} height={D} fill={`url(#${prefix}-grid)`} pointerEvents="none" />}
     <g pointerEvents="none">
       {boundary && polygonWalls(project).flatMap(wall => wall.parts.filter(p => p.bottom < 1).map((p, i) =>
         <path key={wall.id+':'+i} d={'M'+outline(p.outline)+'Z'} fill={appearance.walls.all} stroke="#647169" strokeWidth={.8} />))}
@@ -155,7 +200,7 @@ export function RoomShell({ project, appearance, showGrid, showMeasurements, k =
       {windowArt}
       {doorArt}
       {acArt}
-      {showMeasurements && !boundary && <>
+      {showMeasurements && !boundary && !apartment && <>
         {doors.map(d => label(d.wall, d.start + d.width / 2, 14 * k, d.kind === 'sliding' ? `${Math.round(d.width)} cm sliding door` : `${Math.round(d.width)} cm ${d.kind === 'glass' ? 'glass ' : ''}door`, d.kind === 'hinged' ? '#8f765e' : '#4e8da5'))}
         {windows.map(w => label(w.wall, w.start + w.width / 2, 14 * k, 'Window', '#4e8da5'))}
         <g stroke="#9aa59d" strokeWidth={k}>
@@ -233,6 +278,8 @@ export function FurnitureArt({ item, invalid = false, prefix = 'p' }: { item: Fu
   if (isCeilingKind(item.kind)) return <g transform={`translate(${item.x} ${item.y}) rotate(${item.rotation})`}><FixtureArt item={item} invalid={invalid} /></g>
   if (item.kind === 'part') return <g transform={`translate(${item.x} ${item.y}) rotate(${item.rotation})`}><PartArt item={item} invalid={invalid} /></g>
   if (isArtKind(item.kind)) return <g transform={`translate(${item.x} ${item.y}) rotate(${item.rotation})`}><WallArtPlan item={item} invalid={invalid} /></g>
+  // Irregular columns and walls are drawn with their real outline.
+  if (item.outline) return <polygon points={item.outline.map(p => `${p.x},${p.y}`).join(' ')} transform={`translate(${item.x} ${item.y}) rotate(${item.rotation})`} fill={item.color} stroke={invalid ? '#d0634b' : OUTLINE} strokeOpacity={invalid ? .9 : .35} strokeWidth={invalid ? 1.6 : 1} />
   if (isLux(item)) return <LuxPlan item={item} invalid={invalid} />
   if (isLShape(item)) return <LWardrobePlan item={item} invalid={invalid} />
   const { width: w, depth: d } = item

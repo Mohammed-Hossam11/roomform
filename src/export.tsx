@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { activeLayout, type Project, type Studio } from './model'
 import { exterior } from './geometry'
-import { FurnitureArt, FurnitureLabel, PlanDefs, RoomShell } from './PlanArt'
+import { FurnitureArt, FurnitureLabel, PlanDefs, RoomLabels, RoomShell } from './PlanArt'
+import { isApartment } from './apartment/walls'
+import { spaceArea } from './apartment/rooms'
 import { ALL_INCLUDE, buildDims, DimensionLayer, dimMargin, type MeasureInclude } from './measure'
 
 function download(url:string,name:string) { const a=document.createElement('a'); a.href=url; a.download=name; document.body.append(a); a.click(); a.remove() }
@@ -43,6 +45,7 @@ export function renderPlan(project:Project,o:PlanExportOptions,scale=1):Promise<
     {ordered.map(f=><FurnitureArt key={f.id} item={f} prefix="x"/>)}
     {ordered.map(f=><FurnitureLabel key={f.id} item={f} k={k}/>)}
     <DimensionLayer dims={dims} k={k} furniture={layout.furniture}/>
+    <RoomLabels project={project} k={k}/>
   </svg>)
   return new Promise(resolve=>{
     const img=new Image()
@@ -56,7 +59,9 @@ export function renderPlan(project:Project,o:PlanExportOptions,scale=1):Promise<
       const s=Math.min(box.w/vw,box.h/vh), dw=vw*s, dh=vh*s
       c.drawImage(img,box.x+(box.w-dw)/2,box.y+(box.h-dh)/2,dw,dh)
       c.fillStyle='#8a948d'; c.font=`${px(26)}px Arial`
-      c.fillText(`Room ${W} × ${D} cm  ·  Ceiling ${project.room.ceiling} cm  ·  ${layout.furniture.length} items${o.dimensions?'  ·  All dimensions in centimeters':''}`,box.x,CH-px(70))
+      const spaces=isApartment(project)?project.room.spaces!:null
+      const size=spaces?`${spaces.length} rooms  ·  ${(spaces.reduce((s,r)=>s+spaceArea(r),0)/10000).toFixed(1)} m²  ·  ${Math.round(W)} × ${Math.round(D)} cm`:`Room ${W} × ${D} cm  ·  Ceiling ${project.room.ceiling} cm`
+      c.fillText(`${size}  ·  ${layout.furniture.length} items${o.dimensions?'  ·  All dimensions in centimeters':''}`,box.x,CH-px(70))
       c.textAlign='right'; c.fillText('Roomform',CW-box.x,CH-px(70))
       resolve(canvas)
     }

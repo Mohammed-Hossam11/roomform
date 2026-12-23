@@ -1,7 +1,9 @@
 import type { Furniture, Layout, Project, WallName } from './model'
 import { WALL_NAMES } from './model'
 import { atWall, frames } from './roomBoundary'
-import { bounds, corners, exterior, interior, isCircular, isSolid, overlaps, wallFrame, wallPoint, type Point } from './geometry'
+import { bounds, corners, exterior, footprintPolygon, interior, isCircular, isSolid, overlaps, wallFrame, wallPoint, type Point } from './geometry'
+import { holesOn, isApartment } from './apartment/walls'
+import { roomAt, slabAt, spaceFrames, wallsOf } from './apartment/rooms'
 
 /** Shared measurement system: computes annotations from the actual room and
  *  furniture geometry (cm), and renders them as SVG. Used by the live 2D
@@ -19,6 +21,7 @@ const fmt = (v: number) => `${Math.round(v)} cm`
 /** An entity is one movable thing: a single item, or a grouped modular sofa (several footprints). */
 type Entity = { id: string; ids: string[]; name: string; items: Furniture[]; polys: Point[][]; solid: boolean }
 function footprint(f: Furniture): Point[] {
+  if (f.outline) return footprintPolygon(f)
   if (!isCircular(f)) return corners(f)
   const r = Math.min(f.width, f.depth) / 2
   return Array.from({ length: 20 }, (_, i) => ({ x: f.x + Math.cos(i / 20 * Math.PI * 2) * r, y: f.y + Math.sin(i / 20 * Math.PI * 2) * r }))
@@ -106,7 +109,24 @@ export function buildDims(project: Project, layout: Layout, o: MeasureOptions): 
   const selItem = o.selectedId ? layout.furniture.find(f => f.id === o.selectedId) : undefined
   // ---- architecture
   const ring = 40 * k
-  const boundary=project.room.boundary
+  const apartment=isApartment(project), spaces=apartment?project.room.spaces!:[]
+  const boundary=apartment?undefined:project.room.boundary
+  /** The apartment room an entity stands in; clearances never cross a wall. */
+  const roomOf=(e:Entity)=>apartment?roomAt(spaces,e.items[0]):null
+  if(apartment){
+    // Each physical wall once: outer walls outside the home, shared walls inside the first room.
+    for(const w of wallsOf(project)){
+      const length=Math.hypot(w.b.x-w.a.x,w.b.y-w.a.y), ux=(w.b.x-w.a.x)/(length||1), uy=(w.b.y-w.a.y)/(length||1)
+      const add=(start:number,end:number,kind:'room'|'opening',gap:number)=>{
+        const off=w.spaces.length===1?w.hi+gap:w.lo-gap*.5
+        const at=(t:number)=>({x:w.a.x+ux*t+w.n.x*off,y:w.a.y+uy*t+w.n.y*off})
+        const a=at(start),b=at(end)
+        dims.push({kind,x1:a.x,y1:a.y,x2:b.x,y2:b.y,label:fmt(end-start),priority:kind==='room'?(w.spaces.length===1?100:80):72})
+      }
+      if(inc.room&&length>=30)add(0,length,'room',ring)
+      if(inc.openings)for(const h of holesOn(w,project))add(h.start,h.start+h.width,'opening',20*k)
+    }
+  }
   if(boundary){
     for(const [i,f] of frames(boundary).entries()){
       const add=(start:number,end:number,kind:'room'|'opening',offset:number)=>{
@@ -117,11 +137,11 @@ export function buildDims(project: Project, layout: Layout, o: MeasureOptions): 
       if(inc.openings)for(const o of [...project.doors,...project.windows].filter(o=>o.edge===boundary.wallIds[i]))add(o.start,o.start+o.width,'opening',20*k+boundary.thickness)
     }
   }
-  if (inc.room && !boundary) {
+  if (inc.room && !boundary && !apartment) {
     dims.push({ kind: 'room', x1: 0, y1: -ring, x2: W, y2: -ring, label: fmt(W), priority: 100 })
     dims.push({ kind: 'room', x1: -ring, y1: 0, x2: -ring, y2: D, label: fmt(D), priority: 100 })
   }
-  if (!boundary && inc.openings && (o.mode === 'all' || o.detail === 'detailed')) {
+  if (!boundary && !apartment && inc.openings && (o.mode === 'all' || o.detail === 'detailed')) {
     // chain dimension along every wall that has openings: corner → opening → … → corner
     for (const wall of WALL_NAMES) {
       const ops = [...project.doors.filter(d => d.wall === wall).map(d => ({ s: d.start, e: d.start + d.width })), ...project.windows.filter(w => w.wall === wall).map(w => ({ s: w.start, e: w.start + w.width }))].sort((a, b) => a.s - b.s)
@@ -139,7 +159,7 @@ export function buildDims(project: Project, layout: Layout, o: MeasureOptions): 
         dims.push({ kind: 'opening', x1: a.x, y1: a.y, x2: b.x, y2: b.y, label: `${fmt(L)} ${spec.type === 'glass' ? 'glass' : 'open'}`, priority: 70 })
       }
     }
-  } else if (!boundary && inc.openings) {
+  } else if (!boundary && !apartment && inc.openings) {
     for (const d of project.doors) { const a = wallPoint(d.wall, project, d.start, -20 * k), b = wallPoint(d.wall, project, d.start + d.width, -20 * k); dims.push({ kind: 'opening', x1: a.x, y1: a.y, x2: b.x, y2: b.y, label: fmt(d.width), priority: 72 }) }
     for (const w of project.windows) { const a = wallPoint(w.wall, project, w.start, -20 * k), b = wallPoint(w.wall, project, w.start + w.width, -20 * k); dims.push({ kind: 'opening', x1: a.x, y1: a.y, x2: b.x, y2: b.y, label: fmt(w.width), priority: 71 }) }
   }
@@ -167,12 +187,16 @@ export function buildDims(project: Project, layout: Layout, o: MeasureOptions): 
     if (!e.solid && !isSel) continue
     // wall clearances
     if (inc.walls && (o.mode !== 'all' || o.detail === 'detailed' || isSel)) {
-      if(boundary){
-        const gaps=frames(boundary).flatMap(f=>{
+      const space=roomOf(e), walls=space?spaceFrames(space):boundary?frames(boundary):apartment?[]:null
+      if(walls){
+        const gaps=walls.flatMap((f,i)=>{
           const candidate=e.polys.flat().map(p=>{const dx=p.x-f.ox,dy=p.y-f.oy;return {p,t:dx*f.ax+dy*f.ay,n:dx*f.nx+dy*f.ny}}).filter(p=>p.n>=0&&p.t>=0&&p.t<=f.length).sort((a,b)=>a.n-b.n)[0]
-          return candidate&&candidate.n>.5?[{candidate,f}]:[]
+          if(!candidate)return []
+          // Measure to the face of a wall that protrudes into the room.
+          const face=space?Math.max(0,slabAt(project,space.wallIds[i],candidate.t-1,candidate.t+1)?.hi??0):0
+          return candidate.n-face>.5?[{candidate:{...candidate,n:candidate.n-face},f,face}]:[]
         }).sort((a,b)=>a.candidate.n-b.candidate.n)
-        for(const {f,candidate:c} of gaps.slice(0,2)){const q=atWall(f,c.t);dims.push({kind:'wall',x1:q.x,y1:q.y,x2:c.p.x,y2:c.p.y,label:fmt(c.n),accent:isSel,priority:isSel?90:30})}
+        for(const {f,candidate:c,face} of gaps.slice(0,2)){const q=atWall(f,c.t,face);dims.push({kind:'wall',x1:q.x,y1:q.y,x2:c.p.x,y2:c.p.y,label:fmt(c.n),accent:isSel,priority:isSel?90:30})}
         continue
       }
       const g = wallGaps(e, project)
@@ -186,15 +210,16 @@ export function buildDims(project: Project, layout: Layout, o: MeasureOptions): 
     const pairs = new Set<string>()
     const add = (A: Entity, B: Entity, accent: boolean, maxD: number) => {
       if (A.items.some(a => B.items.some(b => a.supportId === b.id || b.supportId === a.id))) return
+      if (roomOf(A) !== roomOf(B)) return
       const key = [A.id, B.id].sort().join('|'); if (pairs.has(key)) return
       const c = entityClearance(A, B)
       if (c.overlap) { pairs.add(key); dims.push({ kind: 'overlap', x1: c.p.x, y1: c.p.y, x2: c.p.x, y2: c.p.y, textOnly: true, warn: true, label: 'Overlap', priority: 98 }); return }
       if (c.d > maxD || c.d < .5) return
       pairs.add(key); dims.push({ kind: 'pair', x1: c.p.x, y1: c.p.y, x2: c.q.x, y2: c.q.y, label: fmt(c.d), accent, priority: accent ? 85 : 25 })
     }
-    if (sel?.solid) solid.filter(e => e !== sel).map(e => ({ e, d: entityClearance(sel, e).d })).sort((a, b) => a.d - b.d).slice(0, o.detail === 'detailed' ? 4 : 3).forEach(({ e }) => add(sel, e, true, 300))
+    if (sel?.solid) solid.filter(e => e !== sel && roomOf(e) === roomOf(sel)).map(e => ({ e, d: entityClearance(sel, e).d })).sort((a, b) => a.d - b.d).slice(0, o.detail === 'detailed' ? 4 : 3).forEach(({ e }) => add(sel, e, true, 300))
     if (o.mode === 'all') for (const A of solid) {
-      const near = solid.filter(B => B !== A).map(B => ({ B, d: entityClearance(A, B).d })).sort((a, b) => a.d - b.d)[0]
+      const near = solid.filter(B => B !== A && roomOf(B) === roomOf(A)).map(B => ({ B, d: entityClearance(A, B).d })).sort((a, b) => a.d - b.d)[0]
       if (near && (o.detail === 'detailed' || pairs.size < 3)) add(A, near.B, false, o.detail === 'detailed' ? 250 : 150)
     }
   }

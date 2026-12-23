@@ -1,4 +1,6 @@
 import { bboxOf } from './draft/model'
+import { isApartment } from './apartment/walls.ts'
+import { readAppearanceSpaces, readOutline, readSpaces } from './apartment/read.ts'
 import { readBoundary, type Boundary } from './roomBoundary'
 import { canSupport, clampInside, findSupport, fitOpenings, interior, topOf } from './geometry.ts'
 import { PRESETS } from './library.ts'
@@ -135,6 +137,8 @@ export type RoomType = 'standard' | 'living' | 'bedroom' | 'garden' | 'custom'
 export type Project = {
   annotations?: import('./draft/model').Text[]
   invalidOpenings?: { doors: Door[]; windows: WindowSpec[]; ac: AC | null }
+  /** Apartment data that could not be read, kept exactly as saved (never discarded). */
+  invalidSpaces?: { spaces: unknown; wallThickness?: unknown; doors?: unknown; windows?: unknown; ac?: unknown }
   version: 3; id: string; name: string; roomType: RoomType; updatedAt: number
   room: { width: number; depth: number; ceiling: number; boundary?: Boundary
     /** Apartment: two or more rooms in one coordinate system. `boundary` is then absent. See apartment/types.ts. */
@@ -270,6 +274,8 @@ export function createRoom(name: string, roomType: RoomType, room: Project['room
   const W = room.width, D = room.depth
   const p = baseRoom(name, roomType, room, [{ id: uid(), name: 'Design A', furniture: [], appearance }])
   p.ac = null
+  // Apartment openings are hosted on room edges and arrive with the Draft conversion.
+  if (isApartment(p)) { p.doors = []; p.windows = []; return p }
   p.doors = [newDoor({ wall: 'top', start: Math.max(30, W - 140), width: 90, hinge: 'end' })]
   p.windows = [newWindow({ wall: 'left', start: Math.max(20, D / 2 - 60), width: Math.min(120, D - 60) })]
   if (roomType === 'garden') {
@@ -293,7 +299,8 @@ export function initialStudio(): Studio {
 }
 export function activeLayout(project: Project) { return project.layouts.find(l => l.id === project.activeLayoutId) ?? project.layouts[0] }
 export function activeRoom(studio: Studio) { return studio.rooms.find(r => r.id === studio.activeRoomId) ?? studio.rooms[0] }
-const validColor=(v:unknown,fallback:string)=>typeof v==='string'&&/^#[0-9a-fA-F]{6}$/.test(v)?v:fallback
+/** Accepts #rrggbb, and expands #rgb (colour inputs and tinting need six digits). */
+const validColor=<F extends string|undefined>(v:unknown,fallback:F):string|F=>typeof v!=='string'?fallback:/^#[0-9a-fA-F]{6}$/.test(v)?v:/^#[0-9a-fA-F]{3}$/.test(v)?'#'+[...v.slice(1)].map(c=>c+c).join(''):fallback
 const num=(v:unknown,fallback:number,min=-Infinity,max=Infinity)=>typeof v==='number'&&Number.isFinite(v)&&v>=min&&v<=max?v:fallback
 const wallName=(v:unknown,fallback:WallName):WallName=>v==='top'||v==='right'||v==='bottom'||v==='left'?v:fallback
 const str=(v:unknown,fallback:string)=>typeof v==='string'&&v.trim()?v:fallback
@@ -321,14 +328,20 @@ export function normalizeProject(input:unknown,strict=false):Project {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const p=input as any
   if (!p || (p.version!==1 && p.version!==2 && p.version!==3) || !p.room || !Array.isArray(p.layouts) || !p.layouts.length) throw new Error('Invalid room data')
-  const boundary=p.room.boundary === undefined ? undefined : readBoundary(p.room.boundary)
-  const extents=boundary ? bboxOf(boundary.vertices) : undefined
-  const width=num(extents?.w ?? p.room.width,NaN,boundary?0:ROOM_LIMITS.min,ROOM_LIMITS.max), depth=num(extents?.d ?? p.room.depth,NaN,boundary?0:ROOM_LIMITS.min,ROOM_LIMITS.max)
+  // Apartment: several rooms in `room.spaces`. Unreadable spaces never reject the room; the raw data is kept.
+  const spaces=p.room.spaces===undefined?undefined:readSpaces(p.room.spaces,ROOM_LIMITS)
+  const lost:Project['invalidSpaces']=p.invalidSpaces??(spaces===null?{spaces:p.room.spaces,wallThickness:p.room.wallThickness,doors:p.doors,windows:p.windows,ac:p.ac}:undefined)
+  if(spaces===null&&strict) throw new Error('Invalid apartment rooms')
+  const boundary=spaces||p.room.boundary === undefined ? undefined : readBoundary(p.room.boundary)
+  const extents=spaces ? bboxOf(spaces.flatMap(s=>s.pts)) : boundary ? bboxOf(boundary.vertices) : undefined
+  /** Outlines with their own geometry may be narrower than a rectangular room, and hold smaller openings. */
+  const free=!!(boundary||spaces||lost)
+  const width=num(extents?.w ?? p.room.width,NaN,free?0:ROOM_LIMITS.min,ROOM_LIMITS.max), depth=num(extents?.d ?? p.room.depth,NaN,free?0:ROOM_LIMITS.min,ROOM_LIMITS.max)
   if (!Number.isFinite(width)||!Number.isFinite(depth)) throw new Error('Invalid room dimensions')
   const ceiling=num(p.room.ceiling,280,ROOM_LIMITS.ceilingMin,ROOM_LIMITS.ceilingMax)
   const defs=defaultOpenings()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const readDoor=(d:any,fallback:Door):Door=>({id:str(d?.id,uid()),kind:d?.kind==='glass'||d?.kind==='sliding'?d.kind:'hinged',wall:wallName(d?.wall,fallback.wall),start:num(d?.start,fallback.start,0),edge:typeof d?.edge==='string'?d.edge:undefined,name:typeof d?.name==='string'?d.name:undefined,width:num(d?.width,fallback.width,boundary?10:40,1000),height:num(d?.height,DOOR_HEIGHT,boundary?10:150,ROOM_LIMITS.ceilingMax),hinge:d?.hinge==='start'?'start':'end',swing:d?.swing==='out'?'out':'in',color:validColor(d?.color,'#ece6dc')})
+  const readDoor=(d:any,fallback:Door):Door=>({id:str(d?.id,uid()),kind:d?.kind==='glass'||d?.kind==='sliding'?d.kind:'hinged',wall:wallName(d?.wall,fallback.wall),start:num(d?.start,fallback.start,0),edge:typeof d?.edge==='string'?d.edge:undefined,name:typeof d?.name==='string'?d.name:undefined,width:num(d?.width,fallback.width,free?10:40,1000),height:num(d?.height,DOOR_HEIGHT,free?10:150,ROOM_LIMITS.ceilingMax),hinge:d?.hinge==='start'?'start':'end',swing:d?.swing==='out'?'out':'in',color:validColor(d?.color,'#ece6dc')})
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const readWindow=(w:any,fallback:WindowSpec):WindowSpec=>({id:str(w?.id,uid()),wall:wallName(w?.wall,fallback.wall),start:num(w?.start,fallback.start,0),edge:typeof w?.edge==='string'?w.edge:undefined,name:typeof w?.name==='string'?w.name:undefined,width:num(w?.width,fallback.width,10,3000),sill:num(w?.sill,fallback.sill,0),height:num(w?.height,fallback.height,10),...(w?.arch>0?{arch:num(w.arch,0,0,200)}:{}),...(w?.grille?{grille:true}:{}),...(w?.glassDoor?{glassDoor:true}:{}),...(w?.frameColor?{frameColor:validColor(w.frameColor,'#f6f7f3')}:{})})
   let doors:Door[], windows:WindowSpec[]
@@ -347,10 +360,21 @@ export function normalizeProject(input:unknown,strict=false):Project {
   const od=p.outdoor, dout=defaultOutdoor()
   const outdoor:Outdoor=od?{ground:groundPresets[od.ground as GroundKind]?od.ground:'none',color:validColor(od.color,dout.color),visible:od.visible!==false,extend:Object.fromEntries(WALL_NAMES.map(w=>[w,num(od.extend?.[w],dout.extend[w],0,5000)])) as Record<WallName,number>}:dout
   const roomType:RoomType=roomTypes[p.roomType as RoomType]?p.roomType:'bedroom'
-  const project:Project={version:3,id:str(p.id,uid()),name:str(p.name,'My bedroom'),roomType,updatedAt:num(p.updatedAt,Date.now()),room:{width,depth,ceiling,...(boundary?{boundary}:{})},annotations:Array.isArray(p.annotations)?p.annotations.filter((t: import('./draft/model').Text)=>t?.kind==='text'&&typeof t.text==='string'&&Number.isFinite(t.at?.x)&&Number.isFinite(t.at?.y)):undefined,walls,doors,windows,ac,outdoor,layouts:[],activeLayoutId:p.activeLayoutId,...(typeof p.templateId==='string'?{templateId:p.templateId}:{}),...(typeof p.notes==='string'?{notes:p.notes}:{})}
+  const project:Project={version:3,id:str(p.id,uid()),name:str(p.name,'My bedroom'),roomType,updatedAt:num(p.updatedAt,Date.now()),room:{width,depth,ceiling,...(boundary?{boundary}:{}),...(spaces?{spaces,wallThickness:num(p.room.wallThickness,9,2,60)}:{})},annotations:Array.isArray(p.annotations)?p.annotations.filter((t: import('./draft/model').Text)=>t?.kind==='text'&&typeof t.text==='string'&&Number.isFinite(t.at?.x)&&Number.isFinite(t.at?.y)):undefined,walls,doors,windows,ac,outdoor,layouts:[],activeLayoutId:p.activeLayoutId,...(typeof p.templateId==='string'?{templateId:p.templateId}:{}),...(typeof p.notes==='string'?{notes:p.notes}:{})}
   if (p.invalidOpenings) project.invalidOpenings = p.invalidOpenings
+  if (lost) project.invalidSpaces = lost
+  // The openings of unreadable rooms live in `invalidSpaces`; a rectangle must not adopt them.
+  if (spaces===null) { project.doors=[]; project.windows=[]; project.ac=null }
   const openingError=fitOpenings(project)
-  if(openingError){
+  if(openingError&&spaces){
+    if(strict) throw new Error(openingError)
+    // Keep every opening that still fits; the saved set stays on the project.
+    const kept={doors:project.doors,windows:project.windows,ac:project.ac}
+    project.doors=[]; project.windows=[]
+    for(const d of kept.doors){project.doors.push(d);if(fitOpenings(project))project.doors.pop()}
+    for(const w of kept.windows){project.windows.push(w);if(fitOpenings(project))project.windows.pop()}
+    project.invalidOpenings=kept
+  } else if(openingError){
     if(strict) throw new Error(openingError)
     // Keep the room loadable without discarding saved openings silently: fall back only when the
     // saved openings cannot be made valid, and keep a copy of them on the room for reference.
@@ -366,6 +390,7 @@ export function normalizeProject(input:unknown,strict=false):Project {
     const base=defaultAppearance(), ap=layout.appearance
     const appearance:Appearance={walls:{...base.walls,...Object.fromEntries((['all','top','right','bottom','left'] as const).map(k=>[k,validColor(ap?.walls?.[k],base.walls[k])]))},floor:{material:floorPresets[ap?.floor?.material as FloorMaterial]?ap.floor.material:'light-oak',baseColor:validColor(ap?.floor?.baseColor,base.floor.baseColor),direction:ap?.floor?.direction==='vertical'?'vertical':'horizontal'}}
     if(['brick','block','cement','paint','finished'].includes(ap?.surface))appearance.surface=ap.surface
+    const perRoom=readAppearanceSpaces(ap?.spaces,validColor,m=>!!floorPresets[m as FloorMaterial]); if(perRoom)appearance.spaces=perRoom
     const wf=readFinishes(ap?.finish); if(wf)appearance.finish=wf
     const cl=readCeiling(ap?.ceiling); if(cl)appearance.ceiling=cl
     const furniture:Furniture[]=[]
@@ -378,7 +403,7 @@ export function normalizeProject(input:unknown,strict=false):Project {
       }
       const kind:FurnitureKind=catalog.some(c=>c.kind===raw.kind)?raw.kind:'custom'
       const accentKinds:FurnitureKind[]=['gaming',...OUTDOOR_KINDS,'tv-unit','rattan-table','lugo-chair','wardrobe-l','wardrobe-l-mirror','wardrobe-lux']
-      let item:Furniture={...raw,id:typeof raw.id==='string'?raw.id:uid(),kind,name:typeof raw.name==='string'?raw.name:'Furniture',color:validColor(raw.color,'#b8a7a0'),material:palette[raw.material as Material]?raw.material:'grey',height:Number.isFinite(raw.height)&&raw.height>0?raw.height:75,rugShape:kind==='rug'?(raw.rugShape==='circle'?'circle':'rectangle'):undefined,model:typeof raw.model==='string'?raw.model:undefined,top:Number.isFinite(raw.top)?raw.top:undefined,accent:accentKinds.includes(kind)||typeof raw.model==='string'?validColor(raw.accent,catalog.find(c=>c.kind===kind)?.accent??'#3d4046'):undefined,...(kind==='haven'?{hv:{type:raw.hv?.type==='chaise'?'chaise':'seat',armL:!!raw.hv?.armL,armR:!!raw.hv?.armR,back:Number.isFinite(raw.hv?.back)?raw.hv.back:HAVEN.back,arm:Number.isFinite(raw.hv?.arm)?raw.hv.arm:HAVEN.arm},groupId:typeof raw.groupId==='string'?raw.groupId:undefined,grouped:!!raw.grouped,fabric:raw.fabric==='tweed'?'tweed':'flatweave'}:{hv:undefined,groupId:typeof raw.groupId==='string'?raw.groupId:undefined,grouped:typeof raw.groupId==='string'?!!raw.grouped:undefined,fabric:kind==='lugo-chair'?raw.fabric:undefined})}
+      let item:Furniture={...raw,id:typeof raw.id==='string'?raw.id:uid(),kind,name:typeof raw.name==='string'?raw.name:'Furniture',color:validColor(raw.color,'#b8a7a0'),material:palette[raw.material as Material]?raw.material:'grey',height:Number.isFinite(raw.height)&&raw.height>0?raw.height:75,rugShape:kind==='rug'?(raw.rugShape==='circle'?'circle':'rectangle'):undefined,model:typeof raw.model==='string'?raw.model:undefined,top:Number.isFinite(raw.top)?raw.top:undefined,accent:accentKinds.includes(kind)||typeof raw.model==='string'?validColor(raw.accent,catalog.find(c=>c.kind===kind)?.accent??'#3d4046'):validColor(raw.accent,undefined),outline:readOutline(raw.outline),...(kind==='haven'?{hv:{type:raw.hv?.type==='chaise'?'chaise':'seat',armL:!!raw.hv?.armL,armR:!!raw.hv?.armR,back:Number.isFinite(raw.hv?.back)?raw.hv.back:HAVEN.back,arm:Number.isFinite(raw.hv?.arm)?raw.hv.arm:HAVEN.arm},groupId:typeof raw.groupId==='string'?raw.groupId:undefined,grouped:!!raw.grouped,fabric:raw.fabric==='tweed'?'tweed':'flatweave'}:{hv:undefined,groupId:typeof raw.groupId==='string'?raw.groupId:undefined,grouped:typeof raw.groupId==='string'?!!raw.grouped:undefined,fabric:kind==='lugo-chair'?raw.fabric:undefined})}
       if(item.kind==='rug'&&item.rugShape==='circle') item={...item,width:Math.min(item.width,item.depth),depth:Math.min(item.width,item.depth)}
       if(isMirrorKind(item.kind)){
         const sp=mirrorSpecs[item.kind], mount:MirrorMount=sp.mounts.includes(raw.mount)?raw.mount:sp.mounts[0]
@@ -403,6 +428,9 @@ export function normalizeProject(input:unknown,strict=false):Project {
         const screenHeight=Number.isFinite(raw.screenHeight)&&raw.screenHeight>0?raw.screenHeight:Math.max(20,item.height-standHeight)
         item={...item,standHeight,screenHeight,height:standHeight+screenHeight,screenInches:Number.isFinite(raw.screenInches)&&raw.screenInches>0?raw.screenInches:Math.round(Math.hypot(item.width,screenHeight)/2.54)}
       }
+      // Apartment items stay exactly where they were saved (columns and walls may sit in the walls; anything
+      // misplaced shows a warning), and unreadable rooms must not squeeze them into a fallback rectangle.
+      if(lost||spaces) { furniture.push(item); continue }
       const fitted=clampInside(item,project)
       if(!fitted) {
         if(strict)throw new Error(boundary?`${item.name} does not fit inside the usable room outline.`:`${item.name} is too large to fit inside the ${width} × ${depth} cm room`)
@@ -451,7 +479,9 @@ export function loadStudio(): { studio: Studio; message?: string; isNew?: boolea
     try {
       const data = JSON.parse(raw)
       const studio = normalizeStudio(data)
-      if (data.rooms.length !== studio.rooms.length || studio.rooms.some(r => r.invalidOpenings)) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const newlyLost = studio.rooms.some(r => r.invalidSpaces && !data.rooms.find((x: any) => x?.id === r.id)?.invalidSpaces)
+      if (data.rooms.length !== studio.rooms.length || newlyLost || studio.rooms.some(r => r.invalidOpenings)) {
         if (!backup(STUDIO_KEY, raw)) studioAwaitingBackup = raw
         return { studio, message: studioAwaitingBackup ? 'Some saved data is unreadable. Saving is paused until a backup succeeds.' : 'Some saved data is unreadable. The original studio was backed up.' }
       }

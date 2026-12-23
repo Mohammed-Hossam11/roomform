@@ -3,9 +3,12 @@
  * All coordinates are centimetres; `px` is the size of one screen pixel in cm (1 / zoom), so every
  * tolerance matches what the person saw while drawing, at any zoom level.
  */
-import { newPoly, shoelace, tidy, type Doc, type Point, type Poly } from './model'
+import { corners, newPoly, shoelace, tidy, tidyPt, type Doc, type Meas, type Point, type Poly } from './model'
 import { boundaryIssue } from '../roomBoundary'
-import { pointInPolygon } from './geom'
+import { closestOnSegment } from './geom'
+import { detectRooms } from '../apartment/detect'
+import { openingGeometry } from './ops'
+import { containsShape, edgesOf, interiorOverlap, planarFaces, snapToOutlines, type Segment } from '../apartment/walls'
 
 export type SmartPrefs = {
   recognize: boolean; snap: boolean; angle: boolean; angle45: boolean; free: boolean; sensitivity: 1 | 2 | 3
@@ -235,9 +238,36 @@ function closeLoop(pts: Point[]): Point[] {
 
 export type StrokeResult = { doc: Doc; id: string; note: string; room: boolean } | null
 
+type Outline = { id: string; name: string; pts: Point[] }
+/** Every closed room Generate 3D would see, including outlines saved as "custom". */
+const roomOutlines = (doc: Doc): Outline[] => detectRooms(doc).rooms.filter(r => !r.lines).map(r => ({ id: r.entity, name: r.name, pts: r.pts }))
+const snapToRooms = (p: Point, rooms: Outline[], tol: number, from?: Point) => tidyPt(snapToOutlines(p, rooms.map(r => r.pts), tol, from))
+
+/** Next unused "Room", "Room 2", ... */
+function roomName(taken: Set<string>): string {
+  let n = 1, name = 'Room'
+  while (taken.has(name)) name = `Room ${++n}`
+  taken.add(name)
+  return name
+}
+/** Rooms closed by an open path running between the walls of existing rooms (and other loose wall lines). */
+function closeAgainstRooms(path: Point[], rooms: Outline[], lines: Poly[]) {
+  const segments: Segment[] = [
+    ...rooms.flatMap(r => edgesOf(r.pts).map(e => ({ a: e.a, b: e.b, src: '' }))),
+    ...path.slice(1).map((b, i) => ({ a: path[i], b, src: 'stroke' })),
+    ...lines.flatMap(l => l.pts.slice(1).map((b, i) => ({ a: l.pts[i], b, src: l.id }))),
+  ]
+  return planarFaces(segments).flatMap(f => {
+    if (!f.srcs.some(s => s.includes('stroke'))) return []
+    const pts = cleanCorners(f.pts, true, .5, 1)
+    if (boundaryIssue(pts) || Math.abs(shoelace(pts)) / 2 < 5000 || rooms.some(r => interiorOverlap(r.pts, pts))) return []
+    return [{ pts: fromTopLeft(pts), used: f.srcs.flat().filter(s => s && s !== 'stroke') }]
+  })
+}
+
 /** Recognize one stroke and add the result to the document. One stroke is one undo step. */
 export function applyStroke(doc: Doc, raw: Point[], px: number, o: SmartPrefs, grid = 0): StrokeResult {
-  const neighbours = o.snap ? doc.entities.flatMap(e => e.kind === 'poly' ? e.pts : e.kind === 'rect' ? [{ x: e.x, y: e.y }, { x: e.x + e.w, y: e.y + e.d }] : []) : []
+  const neighbours = o.snap ? doc.entities.flatMap(e => e.kind === 'poly' ? e.pts : e.kind === 'rect' ? corners(e) : []) : []
   const shape = o.recognize ? recognize(raw, px, o, neighbours, grid) : null
   if (!shape || !shape.certain) {
     if (length(raw) < 14 * px) return null
@@ -245,14 +275,73 @@ export function applyStroke(doc: Doc, raw: Point[], px: number, o: SmartPrefs, g
     const free = { kind: 'free' as const, id, name: `Sketch ${doc.entities.length + 1}`, role: 'annotation' as const, pts: simplify(raw, 2 * px).map(i => ({ x: tidy(raw[i].x), y: tidy(raw[i].y) })), width: 2 }
     return { doc: { ...doc, updated: Date.now(), entities: [...doc.entities, free] }, id, room: false, note: o.recognize ? 'Shape not recognised. Your sketch was kept; Undo and draw it again, or use Line.' : 'Sketch added' }
   }
-  const joined = o.snap ? joinStroke(doc, shape, Math.max(28 * px, 4)) : { ...shape, used: [] }
+  const joined = o.snap ? joinStroke(doc, shape, Math.max(28 * px, 4)) : { ...shape, used: [] as string[] }
   const rest = doc.entities.filter(e => !joined.used.includes(e.id))
-  const centre = joined.pts.reduce((s, p) => ({ x: s.x + p.x / joined.pts.length, y: s.y + p.y / joined.pts.length }), { x: 0, y: 0 })
-  const insideRoom = rest.some(e => e.role === 'room' && (e.kind === 'poly' ? e.closed && pointInPolygon(centre, e.pts) : e.kind === 'rect' && centre.x > e.x && centre.x < e.x + e.w && centre.y > e.y && centre.y < e.y + e.d))
-  const room = joined.closed && !insideRoom
+  const rooms = roomOutlines(doc)
+  const snapTol = Math.min(35, Math.max(6, 16 * px)), snapping = o.snap && !o.free
   const count = rest.filter(e => e.kind !== 'door' && e.kind !== 'window').length + 1
-  const rooms = rest.filter(e => e.role === 'room').length
-  const made = newPoly(joined.closed ? fromTopLeft(joined.pts) : joined.pts, joined.closed, room ? 'room' : joined.closed ? 'furniture' : 'custom', room ? (rooms ? `Room ${rooms + 1}` : 'Room') : joined.closed ? `Object ${count}` : `Wall line ${count}`)
-  if (room) made.h = 280
-  return { doc: { ...doc, updated: Date.now(), entities: [...rest, made] }, id: made.id, room, note: room ? 'Room outline snapped. Tap Quick Measure to enter real sizes.' : joined.closed ? 'Shape snapped' : 'Line snapped. Keep drawing from its end to close a room.' }
+  const taken = new Set([...rooms.map(r => r.name), ...rest.filter(e => e.role === 'room').map(e => e.name)])
+  const add = (made: Poly[], note: string, room: boolean, keep = rest): StrokeResult =>
+    ({ doc: { ...doc, updated: Date.now(), entities: [...keep, ...made] }, id: made[0].id, room, note })
+  const newRoom = (pts: Point[]) => ({ ...newPoly(pts, true, 'room', roomName(taken)), h: 280 })
+  const roomNote = 'Room outline snapped. Tap Quick Measure to enter real sizes.'
+
+  if (joined.closed) {
+    let pts = joined.pts
+    const object = () => add([newPoly(fromTopLeft(pts), true, 'furniture', `Object ${count}`)], 'Shape snapped', false)
+    if (rooms.some(r => containsShape(r.pts, pts, snapTol))) return object()
+    if (snapping) {
+      const snapped = cleanCorners(pts.map(p => snapToRooms(p, rooms, snapTol)), true, 1, 3)
+      if (snapped.length > 2 && !boundaryIssue(snapped)) pts = snapped
+    }
+    if (rooms.some(r => containsShape(r.pts, pts))) return object()
+    const over = rooms.find(r => interiorOverlap(r.pts, pts))
+    if (!over) return add([newRoom(fromTopLeft(pts))], roomNote, true)
+    if (Math.abs(shoelace(pts)) / 2 < 15000) return object()
+    return add([newPoly(fromTopLeft(pts), true, 'custom', `Outline ${count}`)], `This outline overlaps ${over.name}, so it is not a room yet. Move it until they only share walls, or Undo and redraw it.`, false)
+  }
+
+  let pts = joined.pts
+  if (snapping && rooms.length) {
+    const last = pts.length - 1
+    pts = pts.map((p, i) => i === 0 ? snapToRooms(p, rooms, snapTol, pts[1]) : i === last ? snapToRooms(p, rooms, snapTol, pts[last - 1]) : snapToRooms(p, rooms, snapTol))
+    pts = pts.filter((p, i) => !i || dist(p, pts[i - 1]) > .5)
+    if (pts.length < 2) pts = joined.pts
+  }
+  if (o.snap && rooms.length) {
+    const lines = rest.filter((e): e is Poly => isOpenPath(e))
+    const faces = closeAgainstRooms(pts, rooms, lines)
+    if (faces.length) {
+      const used = new Set(faces.flatMap(f => f.used))
+      // Measured stroke segments keep their readings.
+      const measured = doc.entities.flatMap(e => e.kind === 'poly' && !e.closed ? e.pts.slice(1).map((b, i) => ({ a: e.pts[i], b, me: e.me[i] })) : [])
+      const made = faces.map(f => {
+        const room = newRoom(f.pts)
+        room.me = room.pts.map((a, i): Meas | null => { const b = room.pts[(i + 1) % room.pts.length]; return measured.find(m => m.me && (dist(m.a, a) < 1 && dist(m.b, b) < 1 || dist(m.a, b) < 1 && dist(m.b, a) < 1))?.me ?? null })
+        return room
+      })
+      // A wall line is absorbed only when all of it, and every door or window on it, now belongs to a room.
+      const outlines = [...rooms.map(r => r.pts), ...made.map(r => r.pts)]
+      const onWall = (p: Point) => outlines.some(o => edgesOf(o).some(e => closestOnSegment(p, e.a, e.b).d <= 1))
+      const rehosted = new Map<string, Doc['entities'][number]>()
+      const absorbed = new Set([...used, ...joined.used].filter(id => {
+        const line = doc.entities.find(e => e.id === id)
+        if (!line || line.kind !== 'poly' || !line.pts.every((b, i) => !i || [0, .5, 1].every(t => onWall({ x: line.pts[i - 1].x + (b.x - line.pts[i - 1].x) * t, y: line.pts[i - 1].y + (b.y - line.pts[i - 1].y) * t })))) return false
+        return doc.entities.every(op => {
+          if (op.kind !== 'door' && op.kind !== 'window' || op.host !== id) return true
+          const g = openingGeometry(doc, op)
+          for (const room of made) for (const [side, e] of edgesOf(room.pts).entries()) {
+            if (!g || closestOnSegment(g.a, e.a, e.b).d > 1 || closestOnSegment(g.b, e.a, e.b).d > 1) continue
+            const s = dist(e.a, g.a), t = dist(e.a, g.b)
+            rehosted.set(op.id, { ...op, host: room.id, side, offset: tidy(Math.min(s, t)), hinge: s > t ? op.hinge === 'start' ? 'end' : 'start' : op.hinge })
+            return true
+          }
+          return false
+        })
+      }))
+      const keep = doc.entities.filter(e => !absorbed.has(e.id)).map(e => rehosted.get(e.id) ?? e)
+      return add(made, 'Room closed along the existing walls. Tap Quick Measure to enter real sizes.', true, keep)
+    }
+  }
+  return add([newPoly(pts, false, 'custom', `Wall line ${count}`)], 'Line snapped. Keep drawing from its end to close a room.', false)
 }
