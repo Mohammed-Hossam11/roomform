@@ -1,10 +1,11 @@
-export type Tool = 'select' | 'line' | 'poly' | 'rect' | 'circle' | 'measure' | 'pan' | 'door' | 'window' | 'eraser' | 'text' | 'free' | 'trim' | 'extend' | 'split' | 'offset' | 'fillet' | 'chamfer' | 'join' | 'arc' | 'angle' | 'dimension' | 'constraint' | 'rotate'
+export type Tool = 'smart' | 'select' | 'line' | 'poly' | 'rect' | 'circle' | 'measure' | 'pan' | 'door' | 'window' | 'eraser' | 'text' | 'free' | 'trim' | 'extend' | 'split' | 'offset' | 'fillet' | 'chamfer' | 'join' | 'arc' | 'angle' | 'dimension' | 'constraint' | 'rotate'
 export const TOOL_LABEL: Record<Tool, string> = {
-  arc: 'Arc', angle: 'Angle', dimension: 'Dimension', constraint: 'Constraint', rotate: 'Rotate',
+  smart: 'Smart Draw', arc: 'Arc', angle: 'Angle', dimension: 'Dimension', constraint: 'Constraint', rotate: 'Rotate',
   select: 'Select', line: 'Line', poly: 'Polyline', rect: 'Rectangle', circle: 'Circle', measure: 'Measure', pan: 'Pan',
   door: 'Door', window: 'Window', eraser: 'Eraser', text: 'Text', free: 'Freehand', trim: 'Trim', extend: 'Extend', split: 'Split', offset: 'Offset', fillet: 'Fillet', chamfer: 'Chamfer', join: 'Join',
 }
 export const TOOL_HINT: Record<Tool, string> = {
+  smart: 'Draw walls freehand. Close the loop to make a room.',
   arc: 'Tap the start, a point on the arc, and the end.',
   angle: 'Tap two edges to annotate the angle between them.',
   dimension: 'Choose a dimension type, then tap the geometry.',
@@ -30,6 +31,13 @@ export const TOOL_HINT: Record<Tool, string> = {
   chamfer: 'Tap a corner, then type the cut distance.',
   join: 'Tap one line, then another that touches it, to join them.',
 }
-export const PRIMARY: Tool[] = ['select', 'line', 'poly', 'rect', 'circle', 'measure', 'pan']
-export const SECONDARY: Tool[] = ['door', 'window', 'text', 'arc', 'dimension', 'angle', 'rotate', 'constraint', 'free', 'split', 'offset', 'trim', 'extend', 'fillet', 'chamfer', 'join', 'eraser']
+/** Toolbar order. 'shapes' and 'more' open a menu of further tools. */
+export const PRIMARY: (Tool | 'shapes' | 'more')[] = ['select', 'smart', 'line', 'shapes', 'door', 'window', 'measure', 'text', 'more']
+export const SHAPES: Tool[] = ['rect', 'circle', 'poly', 'arc']
+export const MORE_GROUPS: [string, Tool[]][] = [
+  ['Drawing', ['free', 'dimension', 'angle']],
+  ['Geometry editing', ['split', 'trim', 'extend', 'offset', 'join']],
+  ['Transform and constraints', ['rotate', 'constraint', 'fillet', 'chamfer']],
+  ['Utilities', ['pan', 'eraser']],
+]
 export const PICK_TOOLS: Tool[] = ['split', 'offset', 'fillet', 'chamfer', 'join', 'angle', 'constraint']

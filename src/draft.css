@@ -39,14 +39,19 @@ html.roomform-draft-open,html.roomform-draft-open body{overflow:hidden;overscrol
 .rf-svg{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .rf-svg *{vector-effect:none}
 .rf-labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
-.rf-dimlbl{position:absolute;pointer-events:auto;touch-action:none;min-height:28px;padding:0 9px;border-radius:9px;border:1.5px solid transparent;background:#0f2236f0;font-size:13.5px;font-weight:650;white-space:nowrap;font-variant-numeric:tabular-nums;line-height:1}
-.rf-dimlbl::after{content:"";position:absolute;inset:-8px -4px}
+.rf-dimlbl{position:absolute;pointer-events:auto;touch-action:none;min-height:23px;padding:0 6px;border-radius:7px;border:1.5px solid transparent;background:#0f2236e6;font-size:12.5px;font-weight:650;white-space:nowrap;font-variant-numeric:tabular-nums;line-height:1}
+.rf-dimlbl::after{content:"";position:absolute;inset:-6px -4px}
 .rf-dimlbl.estimated{color:var(--am)}.rf-dimlbl.confirmed{color:var(--cy)}.rf-dimlbl.derived{color:var(--mt);font-weight:500}.rf-dimlbl.conflict{color:var(--er);border-color:var(--er)}
 .rf-dimlbl.sel{border-color:currentColor}.rf-dimlbl.hl{background:#0b3a4c;border-color:var(--sel);box-shadow:0 0 0 3px #39d9ff44}
 .rf-dl line{stroke-width:1.1;opacity:.85}
 .rf-dl.estimated line{stroke:var(--am)}.rf-dl.confirmed line{stroke:var(--cy)}.rf-dl.derived line{stroke:var(--mt);stroke-dasharray:4 3}.rf-dl.conflict line{stroke:var(--er)}
 .rf-dl.sel line,.rf-dl.hl line{stroke-width:1.8;opacity:1}
 .rf-ghost{fill:rgba(57,217,255,.08);stroke:var(--sel);stroke-width:2;stroke-dasharray:6 4}
+.rf-guess{fill:none}.rf-sheet.inking .rf-empty{visibility:hidden}
+/* Labels only take taps while selecting or measuring; other tools act on the wall beneath. */
+.rf-draft:not([data-tool=select]):not([data-tool=measure]):not([data-tool=smart]) .rf-dimlbl{pointer-events:none}
+.rf-draft[data-tool=smart] .rf-svg:active~.rf-labels .rf-dimlbl{pointer-events:none}
+.rf-ink{fill:none;stroke:var(--ge);stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
 .rf-guide{stroke:#C9B6FF;stroke-width:1;stroke-dasharray:3 4;opacity:.8}
 .rf-snap circle{fill:none;stroke:#FFD36E;stroke-width:2}.rf-snap text{fill:#FFD36E;font-size:11px}
 .rf-handle{fill:var(--cv);stroke:var(--sel);stroke-width:2.5}
@@ -139,7 +144,7 @@ html.roomform-draft-open,html.roomform-draft-open body{overflow:hidden;overscrol
  .rf-scalebar{bottom:96px}
 }
 @media(max-height:500px){.rf-head{min-height:48px}.rf-status{display:none}}
-@media(pointer:coarse){.rf-dimlbl{min-height:32px;font-size:14px}}
+@media(pointer:coarse){.rf-dimlbl{min-height:28px;font-size:13px}.rf-dimlbl::after{inset:-7px -5px}}
 .rf-sel-wrap{position:relative;width:44px;height:44px;border:1px solid var(--ln);border-radius:12px;background:var(--pn);display:inline-flex;align-items:center;justify-content:center;flex:none}.rf-sel-wrap select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 .rf-panel-body>*{flex:none}
 .rf-ctx>*{flex:none}.rf-ctx::-webkit-scrollbar{display:none}
@@ -194,3 +199,45 @@ html.roomform-draft-open,html.roomform-draft-open body{overflow:hidden;overscrol
 @media(max-width:460px){.rf-cad-controls{top:61px}}
 
 @media(min-width:701px) and (max-width:899px){.rf-tool{width:63px}.rf-palette{gap:5px}}
+
+/* Grouped tool menus: fixed-width cells so long names never collide. */
+.rf-scrim{position:absolute;inset:0;z-index:9}
+.rf-more{left:calc(100% + 8px);top:50%;bottom:auto;transform:translateY(-50%);display:flex;flex-direction:column;gap:6px;width:max-content;max-height:min(560px,calc(100dvh - 90px));overflow:auto;padding:8px}
+.rf-more h3{margin:0 0 2px;font-size:11px;font-weight:600;color:var(--mt)}
+.rf-more section>div,.rf-shapes{display:grid;grid-template-columns:repeat(3,76px);gap:4px}
+.rf-shapes{display:grid;grid-template-columns:repeat(2,76px)}
+.rf-more .rf-tool{width:76px;min-height:52px;text-align:center;line-height:1.15;font-size:11px}
+.rf-tool{width:58px;font-size:10.5px;line-height:1.1;text-align:center}
+.rf-tool span{max-width:100%}
+.rf-palette{gap:3px}
+.rf-smart{position:absolute;z-index:8;left:12px;top:12px;display:flex;flex-direction:column;align-items:flex-start;gap:6px;max-height:calc(100% - 24px)}
+.rf-smart-panel{background:var(--pn);border:1px solid var(--ln);border-radius:14px;padding:6px 12px;width:260px;overflow:auto;box-shadow:0 14px 40px #0009}
+.rf-smart-panel select{min-height:40px;border-radius:8px;background:var(--cv);border:1px solid var(--ln);padding:0 8px}
+.rf-quick{position:absolute;z-index:8;left:50%;bottom:30px;transform:translateX(-50%);white-space:nowrap;padding:0 18px;box-shadow:0 8px 28px #0008}
+.rf-survey{width:max-content;max-width:min(460px,calc(100% - 100px))}
+.rf-walls{display:flex;flex-wrap:wrap;gap:4px;max-height:96px;overflow:auto}
+.rf-walls button{min-width:40px;min-height:40px;border-radius:10px;border:1.5px solid var(--ln);background:var(--pn);font-variant-numeric:tabular-nums}
+.rf-walls button.confirmed{color:var(--cy);border-color:#2e6f7c}.rf-walls button.estimated{color:var(--am)}.rf-walls button.derived{color:var(--mt);border-style:dashed}
+.rf-walls button.on{background:var(--sel);border-color:var(--sel);color:#04202a;font-weight:700}
+.show-m{display:none!important}
+@media(max-width:1100px){.hide-m{display:none!important}.show-m{display:flex!important}}
+@media(orientation:landscape) and (min-width:700px){.rf-stage[data-keypad] .rf-survey{left:calc(50% - 122px);max-width:min(460px,calc(100% - 400px))}}
+@media(pointer:coarse){.rf-draft:fullscreen .rf-head{padding-left:76px}}
+@media(max-width:899px){
+ .rf-more,.rf-shapes{left:auto;right:0;top:auto;bottom:calc(100% + 8px);transform:none;max-height:min(440px,calc(100dvh - 200px))}
+ .rf-quick{bottom:100px}
+}
+@media(max-width:700px){
+ .rf-tool{width:46px}.rf-more .rf-tool{width:76px}
+ .rf-guided.rf-survey{top:8px;bottom:auto;width:calc(100% - 16px);max-width:none}
+ .rf-walls{flex-wrap:nowrap}.rf-walls button{flex:none}
+ .rf-quick{bottom:156px}
+}
+@media(max-width:400px){
+ .rf-tool{width:calc(20% - 3px)}
+ .rf-more,.rf-shapes{right:-4px;width:calc(100vw - 16px)}
+ .rf-more section>div,.rf-shapes{grid-template-columns:repeat(4,1fr)}.rf-more .rf-tool{width:100%}
+}
+/* Opening details sit below the drawing so they never cover the wall dimensions above it. */
+.rf-opening-info{top:auto;left:50%;bottom:30px;transform:translateX(-50%);width:max-content;justify-content:center}
+@media(max-width:899px){.rf-opening-info{bottom:100px}.rf-stage[data-survey] .rf-palette{display:none}}

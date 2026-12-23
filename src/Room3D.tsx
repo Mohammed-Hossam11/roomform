@@ -7,6 +7,8 @@ import { activeLayout, floorPresets, isMirrorKind, WALL_NAMES, type Door, type F
 import { pointInPolygon } from './draft/geom'
 import type { Boundary } from './roomBoundary'
 import { PlanPrism, PolygonWalls } from './Polygon3D'
+import { rawWall, stageOf, surfaceTexture, worldUV, type RawSurface, type Surface } from './surfaces'
+import { solids, walk, type Solid } from './walk'
 import { topOf, openingFrame, openingThickness, doorGeometry, exterior, lArm, wallFrame, wallInset, wallThickness } from './geometry'
 import { deskAccessories, lWardrobeLayout, mirrorOutline, type MirrorKind } from './parts'
 import { caneCanvas, fabricCanvas, floorCanvas, grainCanvas, GROUND_CM, groundCanvas, TILE_CM, upholsteryCanvas } from './textures'
@@ -580,10 +582,14 @@ function blockersOf(furniture:Furniture[],W:number,D:number):Blocker[]{
   return furniture.filter(f=>f.mount!=='wall'&&!isCeilingKind(f.kind)&&!isArtKind(f.kind)&&f.kind!=='rug'&&(f.kind==='part'?(f.lift??0):0)<EYE&&(f.kind==='part'?(f.lift??0)/100:0)+f.height/100>1.3)
     .map(f=>{const r=f.rotation*Math.PI/180;return {x:(f.x-W/2)/100,z:(f.y-D/2)/100,hw:f.width/200,hd:f.depth/200,cos:Math.cos(r),sin:Math.sin(r)}})
 }
-function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[],boundary}:{view:CameraView;w:number;d:number;h:number;resetKey:number;front?:WallName;roomId?:string;blockers?:Blocker[];boundary?:Boundary}) {
+type Stick={x:number;y:number}
+export const WALK_SPEEDS={slow:.8,normal:1.4,fast:2.4}
+function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[],boundary,walls,stick,speed}:{view:CameraView;w:number;d:number;h:number;resetKey:number;front?:WallName;roomId?:string;blockers?:Blocker[];boundary?:Boundary;walls:Solid[];stick:{current:Stick};speed:number}) {
   const {camera,controls,size,gl}=useThree()
   const last=useRef<{view:CameraView;resetKey:number;fit:number;roomId:string}|null>(null)
-  const inset=.25 // closest the eye may get to a wall (m)
+  const reach=2.5 // how far past the walls an open doorway lets you go (m)
+  const wallRef=useRef(walls); wallRef.current=walls
+  const held=useRef(new Set<string>()), stepRef=useRef<(forward:number,side:number)=>void>(()=>{})
   const blockRef=useRef(blockers); blockRef.current=blockers
   const lastEye=useRef<THREE.Vector3|null>(null)
   const validEye=(x:number,z:number)=>{
@@ -592,7 +598,20 @@ function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[],bou
     return pointInPolygon(p,boundary.vertices)&&!(boundary.holes??[]).some(hole=>pointInPolygon(p,hole))
   }
   const clampEye=(p:THREE.Vector3)=>{
-    p.x=Math.max(-w/2+inset,Math.min(w/2-inset,p.x)); p.z=Math.max(-d/2+inset,Math.min(d/2-inset,p.z)); p.y=EYE
+    p.y=EYE
+    const from=lastEye.current
+    if(!from&&!validEye(p.x,p.z)&&boundary){
+      // Placing the eye in the room for the first time: use a point inside the outline.
+      const triangles=THREE.ShapeUtils.triangulateShape(boundary.vertices.map(q=>new THREE.Vector2(q.x,q.y)),[])
+      for(const t of triangles){
+        const x=t.reduce((s,i)=>s+boundary.vertices[i].x/300,0)-w/2,z=t.reduce((s,i)=>s+boundary.vertices[i].y/300,0)-d/2
+        if(validEye(x,z)){p.set(x,EYE,z);break}
+      }
+    }
+    // Walls block the way; open doorways are gaps.
+    const cm=(x:number,z:number)=>({x:(x+w/2)*100,y:(z+d/2)*100})
+    const at=walk(from?cm(from.x,from.z):cm(p.x,p.z),cm(p.x,p.z),wallRef.current)
+    p.x=at.x/100-w/2; p.z=at.y/100-d/2
     // Never stand inside a wardrobe or shelving tower: slide out along the shortest side.
     for(const b of blockRef.current){
       const dx=p.x-b.x,dz=p.z-b.z, lx=dx*b.cos+dz*b.sin, lz=-dx*b.sin+dz*b.cos, ex=b.hw+.14, ez=b.hd+.14
@@ -601,19 +620,8 @@ function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[],bou
       const nx=px<pz?Math.sign(lx||1)*ex:lx, nz=px<pz?lz:Math.sign(lz||1)*ez
       p.x=b.x+nx*b.cos-nz*b.sin; p.z=b.z+nx*b.sin+nz*b.cos
     }
-    p.x=Math.max(-w/2+inset,Math.min(w/2-inset,p.x)); p.z=Math.max(-d/2+inset,Math.min(d/2-inset,p.z))
-    if(!validEye(p.x,p.z)){
-      if(lastEye.current&&validEye(lastEye.current.x,lastEye.current.z))p.copy(lastEye.current)
-      else {
-        const b=boundary!
-        const triangles=THREE.ShapeUtils.triangulateShape(b.vertices.map(q=>new THREE.Vector2(q.x,q.y)),[])
-        for(const t of triangles){
-          const x=t.reduce((s,i)=>s+b.vertices[i].x/300,0)-w/2,z=t.reduce((s,i)=>s+b.vertices[i].y/300,0)-d/2
-          if(validEye(x,z)){p.set(x,EYE,z);break}
-        }
-      }
-    }
-    if(validEye(p.x,p.z))lastEye.current=p.clone()
+    p.x=Math.max(-w/2-reach,Math.min(w/2+reach,p.x)); p.z=Math.max(-d/2-reach,Math.min(d/2+reach,p.z))
+    lastEye.current=p.clone()
   }
   useEffect(()=>{
     const orbit=controls as unknown as Orbit|null
@@ -627,7 +635,7 @@ function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[],bou
       cam.fov=FOV.inside; cam.up.set(0,1,0); cam.near=.02
       orbit.minDistance=LOOK; orbit.maxDistance=LOOK; orbit.minPolarAngle=Math.PI*.3; orbit.maxPolarAngle=Math.PI*.74
       const look=fresh?new THREE.Vector3(-w*.2,1.25,-d*.2):orbit.target.clone()
-      if(fresh) cam.position.set(w/2-Math.min(.6,w*.15),EYE,d/2-Math.min(.6,d*.15)) // standing near the front-right corner
+      if(fresh){cam.position.set(w/2-Math.min(.6,w*.15),EYE,d/2-Math.min(.6,d*.15));lastEye.current=null} // standing near the front-right corner
       clampEye(cam.position)
       const fwd=look.sub(cam.position).normalize()
       orbit.target.copy(cam.position).addScaledVector(fwd,LOOK)
@@ -687,16 +695,23 @@ function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[],bou
       e.preventDefault()
       stepBy(-Math.sign(e.deltaY)*Math.min(.35,Math.abs(e.deltaY)*.0025))
     }
-    // Keyboard: W A S D / arrow keys step around in the eye-level view (no on-screen controls).
+    // Keyboard: W A S D / arrow keys walk while held (the first press also takes a short step).
+    const KEYS:Record<string,[number,number]>={w:[1,0],arrowup:[1,0],s:[-1,0],arrowdown:[-1,0],a:[0,-1],arrowleft:[0,-1],d:[0,1],arrowright:[0,1]}
+    stepRef.current=(forward,side)=>{
+      const f=orbit.target.clone().sub(camera.position); f.y=0
+      if(f.lengthSq()<1e-8)return
+      f.normalize(); const mv=new THREE.Vector3(f.x*forward-f.z*side,0,f.z*forward+f.x*side)
+      camera.position.add(mv); orbit.target.add(mv); clamp(); orbit.update()
+    }
     const key=(e:KeyboardEvent)=>{
       if(view!=='inside'||e.ctrlKey||e.metaKey||e.altKey||(e.target as HTMLElement)?.closest?.('input,textarea,select'))return
-      const k=e.key.toLowerCase(), f=orbit.target.clone().sub(camera.position); f.y=0
-      if(f.lengthSq()<1e-8)return
-      f.normalize(); const r=new THREE.Vector3(-f.z,0,f.x), step=.15, mv=new THREE.Vector3()
-      if(k==='w'||k==='arrowup')mv.addScaledVector(f,step); else if(k==='s'||k==='arrowdown')mv.addScaledVector(f,-step)
-      else if(k==='a'||k==='arrowleft')mv.addScaledVector(r,-step); else if(k==='d'||k==='arrowright')mv.addScaledVector(r,step); else return
-      e.preventDefault(); camera.position.add(mv); orbit.target.add(mv); clamp(); orbit.update()
+      const k=e.key.toLowerCase(), dir=KEYS[k]; if(!dir)return
+      e.preventDefault()
+      if(!held.current.has(k)){held.current.add(k);stepRef.current(dir[0]*.12,dir[1]*.12)}
     }
+    const release=(e:KeyboardEvent)=>held.current.delete(e.key.toLowerCase())
+    const blur=()=>held.current.clear()
+    window.addEventListener('keyup',release); window.addEventListener('blur',blur)
     // Two-finger pinch walks forward/back in the eye-level view (touch has no wheel).
     const fingers=new Map<number,{x:number;y:number}>(); let gap=0
     const spread=()=>{const [a,b]=[...fingers.values()];return Math.hypot(a.x-b.x,a.y-b.y)}
@@ -711,15 +726,24 @@ function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[],bou
     const look=(e:Event)=>{
       if(view!=='inside')return
       const {pos,target}=(e as CustomEvent<{pos:[number,number,number];target:[number,number,number]}>).detail
-      camera.position.set(...pos); clamp()
+      lastEye.current=null; camera.position.set(...pos); clamp()
       const fwd=new THREE.Vector3(...target).sub(camera.position).normalize()
       orbit.target.copy(camera.position).addScaledVector(fwd,LOOK); camera.lookAt(orbit.target); orbit.update()
     }
     const el=gl.domElement
     el.addEventListener('wheel',wheel,{passive:false}); window.addEventListener('keydown',key); el.addEventListener('pointerdown',down); el.addEventListener('pointermove',moveP); el.addEventListener('pointerup',up); el.addEventListener('pointercancel',up); window.addEventListener('roomform:look',look)
-    return()=>{orbit.removeEventListener('change',clamp);el.removeEventListener('wheel',wheel);window.removeEventListener('keydown',key);el.removeEventListener('pointerdown',down);el.removeEventListener('pointermove',moveP);el.removeEventListener('pointerup',up);el.removeEventListener('pointercancel',up);window.removeEventListener('roomform:look',look)}
+    return()=>{orbit.removeEventListener('change',clamp);el.removeEventListener('wheel',wheel);window.removeEventListener('keydown',key);el.removeEventListener('pointerdown',down);el.removeEventListener('pointermove',moveP);el.removeEventListener('pointerup',up);el.removeEventListener('pointercancel',up);window.removeEventListener('roomform:look',look);window.removeEventListener('keyup',release);window.removeEventListener('blur',blur);held.current.clear()}
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[camera,controls,gl,view,w,d,h])
+  // Continuous walking from held keys and the on-screen stick, without React re-renders.
+  useFrame((_,dt)=>{
+    if(view!=='inside')return
+    let forward=-stick.current.y, side=stick.current.x
+    for(const k of held.current){ if(k==='w'||k==='arrowup')forward+=1; else if(k==='s'||k==='arrowdown')forward-=1; else if(k==='a'||k==='arrowleft')side-=1; else side+=1 }
+    const size=Math.hypot(forward,side); if(size<.05)return
+    const reachNow=speed*Math.min(dt,.05)/Math.max(1,size)
+    stepRef.current(forward*reachNow,side*reachNow)
+  })
   return null
 }
 type Hole={start:number;width:number;bottom:number;top:number}
@@ -735,6 +759,12 @@ function wallPieces(L:number,H:number,holes:Hole[]){
     else{ if(hole.bottom>0)pieces.push({a,b,y0:0,y1:hole.bottom}); if(hole.top<H)pieces.push({a,b,y0:hole.top,y1:H}) }
   }
   return pieces
+}
+/** A box whose texture follows room coordinates (construction finishes, columns). */
+function SurfaceBox({size,position,surface,opacity=1,rotation,onClick}:{size:[number,number,number];position:[number,number,number];surface:RawSurface;opacity?:number;rotation?:[number,number,number];onClick?:(e:ThreeEvent<MouseEvent>)=>void}) {
+  const geometry=useMemo(()=>worldUV(new THREE.BoxGeometry(...size),surface,new THREE.Matrix4().makeRotationY(rotation?.[1]??0).setPosition(...position)),[size[0],size[1],size[2],position[0],position[1],position[2],rotation?.[1],surface])
+  useEffect(()=>()=>geometry.dispose(),[geometry])
+  return <mesh geometry={geometry} position={position} rotation={rotation} castShadow receiveShadow onClick={onClick}><meshStandardMaterial map={surfaceTexture(surface)} roughness={.95} transparent={opacity<1} opacity={opacity} depthWrite={opacity===1}/></mesh>
 }
 function WallPiece({size,position,color,opacity,finish,a,len,hh,onPick,picked}:{size:[number,number,number];position:[number,number,number];color:string;opacity:number;finish?:WallFinish;a:number;len:number;hh:number;onPick?:()=>void;picked?:boolean}) {
   const wt=useMemo(()=>wallTexture(finish,color),[finish,color])
@@ -761,7 +791,7 @@ function Crown({project,spec,skip}:{project:Project;spec:{crownColor:string;crow
     return <group key={wn}>{strip(sz*.55,sz*.5,H-sz*.75,'low')}{strip(sz,sz*.5,H-sz*.25,'up')}</group>
   })}</>
 }
-function Wall({wall,project,color,opacity,holes,finish,onPick,picked,cut}:{cut?:boolean;wall:WallName;project:Project;color:string;opacity:number;holes:Hole[];finish?:WallFinish;onPick?:()=>void;picked?:boolean}) {
+function Wall({wall,project,color,opacity,holes,finish,onPick,picked,cut,surface}:{surface?:RawSurface;cut?:boolean;wall:WallName;project:Project;color:string;opacity:number;holes:Hole[];finish?:WallFinish;onPick?:()=>void;picked?:boolean}) {
   const spec=project.walls[wall]
   if(spec.type==='open')return null
   const f=wallFrame(wall,project), L=m(f.length), H=m(project.room.ceiling), T=m(wallThickness(project,wall))
@@ -795,6 +825,7 @@ function Wall({wall,project,color,opacity,holes,finish,onPick,picked,cut}:{cut?:
       </group>
     })}</>
   }
+  if(surface)return <>{pieces.map((p,i)=>{const g=place(p.a,p.b,p.y0,p.y1,T);return <SurfaceBox key={i} size={g.size} position={g.pos} surface={surface} opacity={opacity}/>})}</>
   return <>{pieces.map((p,i)=>{const g=place(p.a,p.b,p.y0,p.y1,T);return <WallPiece key={i} size={g.size} position={g.pos} color={color} opacity={opacity} finish={finish} a={p.a} len={p.b-p.a} hh={p.y1-p.y0} onPick={onPick} picked={picked}/>})}</>
 }
 const DOOR_ANIM_S=.65
@@ -912,7 +943,7 @@ function OutdoorGround({project}:{project:Project}) {
   // Sits 3 cm below the interior floor so it never intersects the room's flooring.
   return <mesh rotation={[-Math.PI/2,0,0]} position={[cx,-.03,cz]} receiveShadow><planeGeometry args={[m(ext.right-ext.left),m(ext.bottom-ext.top)]}/><meshStandardMaterial map={tex} roughness={1}/></mesh>
 }
-export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDoors={},onToggleDoor,onToggleAll,edit:editProp,wallView='solid',placement,modelExport}:{project:Project;furniture:Furniture[];mode:CameraView;resetKey?:number;onReset?:()=>void;openDoors?:Record<string,boolean>;onToggleDoor?:(id:string)=>void;onToggleAll?:()=>void;edit?:Edit3D;wallView?:WallView;placement?:PlacementProps;modelExport?:{structure:boolean;ceiling:boolean;openings:boolean;capture:(scene:THREE.Scene)=>void}}) {
+export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDoors={},onToggleDoor,onToggleAll,edit:editProp,wallView='solid',placement,modelExport,onSurface}:{onSurface?:(s:Surface)=>void;project:Project;furniture:Furniture[];mode:CameraView;resetKey?:number;onReset?:()=>void;openDoors?:Record<string,boolean>;onToggleDoor?:(id:string)=>void;onToggleAll?:()=>void;edit?:Edit3D;wallView?:WallView;placement?:PlacementProps;modelExport?:{structure:boolean;ceiling:boolean;openings:boolean;capture:(scene:THREE.Scene)=>void}}) {
   // While a library item is being placed the existing editing handlers step aside (no accidental moves or deselects).
   const edit=useMemo(()=>editProp&&placement?{...editProp,enabled:false}:editProp,[editProp,placement])
   const W=project.room.width, D=project.room.depth
@@ -928,6 +959,12 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
     return !polygonCut||f.nx*.64+f.ny*.77>=-.12
   }
   const appearance=activeLayout(project).appearance, floor=appearance.floor
+  const stage=stageOf(appearance.surface), raw=rawWall(appearance.surface), plain=appearance.surface==='paint'
+  // Unfinished construction shows the building only: columns and internal walls stay, furniture waits.
+  const shownFurniture=stage==='unfinished'?furniture.filter(f=>f.structural):furniture
+  const walls=useMemo(()=>solids(project,openDoors),[project.room,project.walls,project.doors,openDoors])
+  const stick=useRef({x:0,y:0})
+  const [speed,setSpeed]=useState<keyof typeof WALK_SPEEDS>(()=>{const v=localStorage.getItem('roomform-walk-speed');return v==='slow'||v==='fast'?v:'normal'})
   const floorTex=useMemo(()=>{
     const t=new THREE.CanvasTexture(floorCanvas(floor.material,floor.baseColor))
     t.wrapS=t.wrapT=THREE.RepeatWrapping; t.colorSpace=THREE.SRGBColorSpace; t.anisotropy=8
@@ -962,7 +999,7 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
   const selItem=edit?.enabled?furniture.find(f=>f.id===edit.selectedId):undefined
   const selIds=useMemo(()=>new Set(selItem?groupOf(selItem,furniture).map(f=>f.id):[]),[selItem,furniture])
   // Mirrors re-capture their reflection when the room's contents or finishes change.
-  const blockers=useMemo(()=>blockersOf(furniture,W,D),[furniture,W,D])
+  const blockers=useMemo(()=>blockersOf(shownFurniture,W,D),[shownFurniture,W,D])
   const sceneKey=useMemo(()=>[furniture.map(f=>`${f.id}:${Math.round(f.x)}:${Math.round(f.y)}:${Math.round(f.rotation)}:${f.color}:${Math.round(f.width)}:${Math.round(f.height)}:${f.supportId??''}`).join(','),floor.material,floor.baseColor,JSON.stringify(appearance.walls),mode,JSON.stringify(project.walls),W,D].join('|'),[furniture,floor.material,floor.baseColor,appearance.walls,mode,project.walls,W,D])
   return <div className="three-stage" style={modelExport?{height:32,width:32}:undefined} onPointerDownCapture={e=>{downAt.current=[e.clientX,e.clientY]}}>
     <Canvas onPointerMissed={e=>{if(!edit?.enabled)return;if(Math.hypot(e.clientX-downAt.current[0],e.clientY-downAt.current[1])>6)return;edit.onSelect(null);edit.onPickWall(null)}} shadows={modelExport?false:'soft'} frameloop={modelExport?'demand':'always'} dpr={modelExport?1:COARSE?[1,1.25]:[1,2]} gl={{preserveDrawingBuffer:true,antialias:!COARSE}} camera={{position:[5.6,4.1,5.8],fov:42,near:.05,far:300}}
@@ -971,18 +1008,20 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
       {outdoorOn&&<fog attach="fog" args={['#dde7ea',Math.max(w,d)*3,Math.max(w,d)*7]}/>}
       <ambientLight intensity={outdoorOn?.55:.5}/><hemisphereLight args={[outdoorOn?'#eef6ff':'#fffdf8',outdoorOn?'#8f9a7a':'#a8a191',outdoorOn?1:.85]}/>
       <group name="Room structure" visible={modelExport?.structure ?? true}>
-      {showCeiling&&boundary&&<group name="Ceiling"><PlanPrism pts={boundary.vertices} cx={W/2} cy={D/2} bottom={project.room.ceiling} height={0} color={ceilingSpec.color} map={ceilTex??undefined}/></group>}
-      {showCeiling&&!boundary&&<mesh name="Ceiling" rotation={[Math.PI/2,0,0]} position={[0,h,0]}><planeGeometry args={[w+.1,d+.1]}/><meshStandardMaterial color={ceilingSpec.color} map={ceilTex??undefined} roughness={ceilingSpec.material==='satin'?.4:.95}/></mesh>}
-      {!boundary&&appearance.ceiling?.crown&&<Crown project={project} spec={ceilingSpec} skip={cut}/>}
+      {showCeiling&&boundary&&<group name="Ceiling"><PlanPrism pts={boundary.vertices} cx={W/2} cy={D/2} bottom={project.room.ceiling} height={0} color={ceilingSpec.color} map={ceilTex??undefined} surface={stage==='finished'?undefined:stage==='plastered'?'cement':'concrete'}/></group>}
+      {showCeiling&&!boundary&&stage!=='finished'&&<group name="Ceiling"><SurfaceBox size={[w+.1,.02,d+.1]} position={[0,h+.01,0]} surface={stage==='plastered'?'cement':'concrete'}/></group>}
+      {showCeiling&&!boundary&&stage==='finished'&&<mesh name="Ceiling" rotation={[Math.PI/2,0,0]} position={[0,h,0]}><planeGeometry args={[w+.1,d+.1]}/><meshStandardMaterial color={ceilingSpec.color} map={ceilTex??undefined} roughness={ceilingSpec.material==='satin'?.4:.95}/></mesh>}
+      {!boundary&&stage==='finished'&&appearance.ceiling?.crown&&<Crown project={project} spec={ceilingSpec} skip={cut}/>}
       <directionalLight position={[-w*.6,Math.max(w,d)*1.2+3,d*.8]} intensity={outdoorOn?2.6:2.3} color="#fff6ea" castShadow shadow-mapSize={COARSE?[1024,1024]:[2048,2048]} shadow-bias={-.0004} shadow-normalBias={.02} shadow-camera-near={.5} shadow-camera-far={Math.max(w,d)*4+12} shadow-camera-left={-Math.max(4,w*.75)} shadow-camera-right={Math.max(4,w*.75)} shadow-camera-top={Math.max(4,d*.75)} shadow-camera-bottom={-Math.max(4,d*.75)}/>
       <directionalLight position={[w*.8,2.4,d*1.2]} intensity={.4} color="#eef3ff"/>
       <pointLight position={[0,h-.25,0]} intensity={.5} distance={Math.max(w,d)*1.6} decay={1.6} color="#fff1dc"/>
       {!modelExport&&<OutdoorGround project={project}/>}
-      {boundary&&<group name="Floor"><PlanPrism pts={boundary.vertices} holes={boundary.holes} cx={W/2} cy={D/2} bottom={-5} height={5} color="#ffffff" map={floorTex}/></group>}
+      {boundary&&<group name="Floor"><PlanPrism pts={boundary.vertices} holes={boundary.holes} cx={W/2} cy={D/2} bottom={-5} height={5} color="#ffffff" map={floorTex} surface={stage==='finished'?undefined:'concrete'}/></group>}
       {!boundary&&<group name="Floor"><Box size={[w+.09,.09,d+.09]} position={[0,-.047,0]} color="#d9d6cf" />
-      <mesh rotation={[-Math.PI/2,0,0]} position={[0,.001,0]} receiveShadow><planeGeometry args={[w,d]}/><meshStandardMaterial map={floorTex} roughness={floorPresets[floor.material].kind==='marble'||floorPresets[floor.material].kind==='tile'?.45:.75}/></mesh></group>}
-      {boundary&&<PolygonWalls project={project} color={appearance.walls.all} opacity={opacityFor()} cut={polygonCut}/>}
-      {!boundary&&WALL_NAMES.map(wall=><Wall key={wall} wall={wall} project={project} color={appearance.walls[wall]} opacity={opacityFor()} cut={cut.has(wall)} holes={holes(wall)} finish={appearance.finish?.[wall]} picked={edit?.pickedWall===wall} onPick={edit?.enabled?()=>{edit.onSelect(null);edit.onPickWall(wall)}:undefined}/>)}
+      {stage==='finished'?<mesh rotation={[-Math.PI/2,0,0]} position={[0,.001,0]} receiveShadow><planeGeometry args={[w,d]}/><meshStandardMaterial map={floorTex} roughness={floorPresets[floor.material].kind==='marble'||floorPresets[floor.material].kind==='tile'?.45:.75}/></mesh>:<SurfaceBox size={[w,.004,d]} position={[0,0,0]} surface="concrete"/>}</group>}
+      {boundary&&<PolygonWalls project={project} color={appearance.walls.all} opacity={opacityFor()} cut={polygonCut} surface={raw}/>}
+      {mode==='inside'&&!modelExport&&!outdoorOn&&<mesh rotation={[-Math.PI/2,0,0]} position={[0,-.07,0]} receiveShadow><planeGeometry args={[w+8,d+8]}/><meshStandardMaterial color="#8d8a83" roughness={1}/></mesh>}
+      {!boundary&&WALL_NAMES.map(wall=><Wall key={wall} wall={wall} project={project} color={appearance.walls[wall]} opacity={opacityFor()} cut={cut.has(wall)} holes={holes(wall)} surface={raw} finish={plain||stage!=='finished'?undefined:appearance.finish?.[wall]} picked={edit?.pickedWall===wall} onPick={edit?.enabled?()=>{edit.onSelect(null);edit.onPickWall(wall)}:undefined}/>)}
       {windows.filter(win=>(!modelExport||modelExport.openings)&&win.arch&&openingVisible(win)).map(win=>{const c=at(win,win.start+win.width/2,depthOffset(win));return <group key={win.id} name={win.name || 'Window'} position={[c.x,0,c.z]} rotation={[0,c.rotY,0]}><ArchWindow3D win={win} wallColor={appearance.walls[win.wall]} T={m(openingThickness(project,win))}/></group>})}
       {windows.filter(win=>(!modelExport||modelExport.openings)&&!win.arch&&openingVisible(win)).map(win=>{const c=at(win,win.start+win.width/2,depthOffset(win)), ww=m(win.width), wh=m(win.height), sill=m(win.sill), T=m(openingThickness(project,win))
         return <group key={win.id} name={win.name || 'Window'} position={[c.x,sill+wh/2,c.z]} rotation={[0,c.rotY,0]}>
@@ -1003,17 +1042,38 @@ export default function Room3D({project,furniture,mode,resetKey=0,onReset,openDo
       {modelExport&&<CaptureModel onCapture={modelExport.capture}/>}
       {edit&&<EditorBridge edit={edit} project={project} furniture={furniture} apiRef={api}/>}
       {edit&&<Selection3D edit={edit} project={project} furniture={furniture} ceilingM={h} apiRef={api}/>}
-      {furniture.map(item=><SceneFurniture key={item.id} item={item} roomWidth={W} roomDepth={D} sceneKey={sceneKey} supportHeight={topOf(activeLayout(project).furniture.find(f=>f.id===item.supportId)??{height:0} as Furniture)} hasMonitor={furniture.some(f=>f.kind==='monitor'&&f.supportId===item.id)} ceilingM={h} real={realLights.has(item.id)} onGrab={edit?.enabled?e=>{if(e.pointerType==='mouse'&&e.button!==0)return;if(selIds.has(item.id)&&edit.mode==='move'){e.stopPropagation();api.current?.begin(e,item)}}:undefined} onPick={edit?.enabled?e=>{if(e.delta>6)return;e.stopPropagation();edit.onPickItem(item.id)}:undefined}/>)}
+      {stage!=='finished'&&shownFurniture.filter(f=>f.structural).map(item=><group key={item.id} name={item.name}><SurfaceBox size={[m(item.width),m(item.height),m(item.depth)]} position={[m(item.x-W/2),m(item.height/2),m(item.y-D/2)]} rotation={[0,-item.rotation*Math.PI/180,0]} surface={stage==='plastered'?'cement':item.structural==='column'?'concrete':raw??'brick'}/></group>)}
+      {shownFurniture.filter(f=>stage==='finished'||!f.structural).map(item=><SceneFurniture key={item.id} item={item} roomWidth={W} roomDepth={D} sceneKey={sceneKey} supportHeight={topOf(activeLayout(project).furniture.find(f=>f.id===item.supportId)??{height:0} as Furniture)} hasMonitor={furniture.some(f=>f.kind==='monitor'&&f.supportId===item.id)} ceilingM={h} real={realLights.has(item.id)} onGrab={edit?.enabled?e=>{if(e.pointerType==='mouse'&&e.button!==0)return;if(selIds.has(item.id)&&edit.mode==='move'){e.stopPropagation();api.current?.begin(e,item)}}:undefined} onPick={edit?.enabled?e=>{if(e.delta>6)return;e.stopPropagation();edit.onPickItem(item.id)}:undefined}/>)}
       {placement&&<Placement3D placement={placement} project={project} furniture={furniture} ceilingM={h} render={it=><SceneFurniture item={it} roomWidth={W} roomDepth={D} ceilingM={h}/>}/>}
-      {!modelExport&&<CameraRig view={mode} w={w} d={d} h={h} resetKey={resetKey} front={front} roomId={project.id} blockers={blockers} boundary={boundary}/>}
+      {!modelExport&&<CameraRig walls={walls} stick={stick} speed={WALK_SPEEDS[speed]} view={mode} w={w} d={d} h={h} resetKey={resetKey} front={front} roomId={project.id} blockers={blockers} boundary={boundary}/>}
       {!modelExport&&<OrbitControls makeDefault enableDamping dampingFactor={.09} rotateSpeed={mode==='inside'?.45:.75} zoomSpeed={.9} panSpeed={.85} screenSpacePanning enablePan={mode!=='inside'} enableZoom={mode!=='inside'}/>}
     </Canvas>
-    {mode==='inside'&&<div className="view-hint">{COARSE?'Drag to look around · Pinch to walk':'Drag to look around · Scroll to walk'}</div>}
+    {mode==='inside'&&<div className="view-hint walk-hint">{COARSE?'Drag to look around · Use the stick to walk':'Drag to look around · WASD or arrows to walk'}</div>}
+    {mode==='inside'&&COARSE&&!modelExport&&<WalkStick stick={stick}/>}
     <div className="view-controls">
+      {onSurface&&<select aria-label="Construction stage" value={appearance.surface??'finished'} onChange={e=>onSurface(e.target.value as Surface)}>
+        <optgroup label="1. Unfinished construction"><option value="brick">Exposed red brick</option><option value="block">Concrete blocks</option></optgroup>
+        <optgroup label="2. Plastered interior"><option value="cement">Cement plaster</option></optgroup>
+        <optgroup label="3. Finished interior"><option value="paint">Painted walls</option><option value="finished">Finished interior</option></optgroup>
+      </select>}
+      {mode==='inside'&&<select aria-label="Walking speed" value={speed} onChange={e=>{const v=e.target.value as keyof typeof WALK_SPEEDS;setSpeed(v);localStorage.setItem('roomform-walk-speed',v)}}><option value="slow">Slow walk</option><option value="normal">Normal walk</option><option value="fast">Fast walk</option></select>}
       {doors.length>0&&onToggleAll&&<button onClick={onToggleAll} title={anyOpen?'Close doors':'Open doors'}><DoorOpen size={14}/> {anyOpen?(doors.length>1?'Close doors':'Close door'):(doors.length>1?'Open doors':'Open door')}</button>}
       {onReset&&<button onClick={onReset} title="Reset view"><RotateCcw size={14}/> Reset view</button>}
     </div>
   </div>
+}
+/** Compact thumb stick for touch walking; looking around stays a swipe on the scene. */
+function WalkStick({stick}:{stick:{current:{x:number;y:number}}}) {
+  const knob=useRef<HTMLSpanElement>(null), id=useRef<number|null>(null)
+  const set=(x:number,y:number)=>{stick.current={x,y};if(knob.current)knob.current.style.transform=`translate(${x*34}px,${y*34}px)`}
+  const move=(e:React.PointerEvent<HTMLDivElement>)=>{
+    if(id.current!==e.pointerId)return
+    const b=e.currentTarget.getBoundingClientRect(), x=(e.clientX-b.left-b.width/2)/34, y=(e.clientY-b.top-b.height/2)/34, l=Math.max(1,Math.hypot(x,y))
+    set(x/l,y/l)
+  }
+  const end=(e:React.PointerEvent<HTMLDivElement>)=>{if(id.current!==e.pointerId)return;id.current=null;set(0,0)}
+  useEffect(()=>()=>{stick.current={x:0,y:0}},[stick])
+  return <div className="walk-stick" role="application" aria-label="Walk joystick" onPointerDown={e=>{id.current=e.pointerId;try{e.currentTarget.setPointerCapture(e.pointerId)}catch{/* synthetic pointer */};move(e)}} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}><span ref={knob}/></div>
 }
 /** The wall the Exterior View faces: the first glass wall, else the bottom wall. */
 export function frontWall(project:Project):WallName { return WALL_NAMES.find(w=>project.walls[w].type==='glass') ?? 'bottom' }

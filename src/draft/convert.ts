@@ -133,6 +133,7 @@ export function planRoom(doc: Doc, roomId?: string, o: ConversionOptions = {}): 
       depth: rect ? e.d : wallVector ? boundary.thickness : box.d, height,
       rotation: rect ? e.rot : wallVector ? Math.atan2(wallVector.y, wallVector.x) * 180 / Math.PI : 0,
     })
+    if (mapping === 'column' || mapping === 'wall') f.structural = mapping
     if (mapping === 'column' && e.kind === 'circle') f.model = 'draft-round-column'
     if (mapping === 'countertop' && e.kind === 'rect') {
       f.model = 'draft-countertop'

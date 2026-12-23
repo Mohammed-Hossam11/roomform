@@ -1,5 +1,6 @@
 /** Draft persistence: roomform-drafts-v2 (documents) + roomform-drafts-prefs. roomform-drafts-v1 is read for migration and never written. */
 import { migrateV1, newDoc, type Doc, type Unit } from './model'
+import { defaultSmart, type SmartPrefs } from './smart'
 
 export const KEY_V1 = 'roomform-drafts-v1', KEY_V2 = 'roomform-drafts-v2', KEY_PREFS = 'roomform-drafts-prefs'
 export type DimMode = 'minimal' | 'selected' | 'all' | 'hidden'
@@ -7,16 +8,17 @@ export type InputMode = 'auto' | 'pencil' | 'touch' | 'mouse'
 export type Prefs = {
   unit: Unit; active: number; dimMode: DimMode; inputMode: InputMode
   snapEnabled?: boolean
+  smart: SmartPrefs
   grid: boolean; gridSize: number; majorGrid: boolean; rulers: boolean
   snap: { grid: boolean; endpoint: boolean; midpoint: boolean; intersection: boolean; center: boolean; perpendicular: boolean; angle: boolean; angleStep: number; align: boolean }
 }
-export const defaultPrefs = (): Prefs => ({ unit: 'cm', active: 0, dimMode: 'minimal', inputMode: 'auto', grid: true, gridSize: 10, majorGrid: true, rulers: false,
+export const defaultPrefs = (): Prefs => ({ unit: 'cm', active: 0, dimMode: 'minimal', inputMode: 'auto', grid: true, smart: defaultSmart(), gridSize: 10, majorGrid: true, rulers: false,
   snap: { grid: false, endpoint: true, midpoint: true, intersection: true, center: true, perpendicular: true, angle: true, angleStep: 45, align: true } })
 export function loadPrefs(): Prefs {
   const d = defaultPrefs()
   try {
     const p = JSON.parse(localStorage.getItem(KEY_PREFS) || '{}')
-    return { ...d, ...p, dimMode: ['minimal','selected','all','hidden'].includes(p.dimMode) ? p.dimMode : d.dimMode, gridSize: Number.isFinite(p.gridSize) && p.gridSize > 0 ? p.gridSize : d.gridSize, unit: ['mm', 'cm', 'm'].includes(p.unit) ? p.unit : d.unit, active: Number.isInteger(p.active) && p.active >= 0 ? p.active : 0, snap: { ...d.snap, ...(p.snap ?? {}) } }
+    return { ...d, ...p, dimMode: ['minimal','selected','all','hidden'].includes(p.dimMode) ? p.dimMode : d.dimMode, gridSize: Number.isFinite(p.gridSize) && p.gridSize > 0 ? p.gridSize : d.gridSize, unit: ['mm', 'cm', 'm'].includes(p.unit) ? p.unit : d.unit, active: Number.isInteger(p.active) && p.active >= 0 ? p.active : 0, snap: { ...d.snap, ...(p.snap ?? {}) }, smart: { ...d.smart, ...(p.smart ?? {}) } }
   } catch { return d }
 }
 export const savePrefs = (p: Prefs) => { try { localStorage.setItem(KEY_PREFS, JSON.stringify(p)) } catch { /* optional */ } }

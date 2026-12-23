@@ -17,7 +17,7 @@ type Base = { id: string; name: string; role: Role; locked?: boolean; group?: st
 /** `x,y` is corner 0; the rectangle extends `w` along rotation `rot` (degrees, clockwise on screen) and `d` perpendicular. */
 export type Rect = Base & { kind: 'rect'; x: number; y: number; w: number; d: number; rot: number; h?: number; mw?: Meas | null; md?: Meas | null }
 /** Edge i runs pts[i] -> pts[(i+1) % n] when closed. `me[i]` is the confirmed length of edge i. */
-export type Poly = Base & { kind: 'poly'; pts: Point[]; closed: boolean; me: (Meas | null)[]; h?: number; thickness?: number; pendingReadings?: Record<number, Meas>; fillets?: { center: Point; radius: number; segments: number[] }[] }
+export type Poly = Base & { kind: 'poly'; pts: Point[]; closed: boolean; me: (Meas | null)[]; h?: number; thickness?: number; pendingReadings?: Record<number, Meas>; /** entered wall headings in degrees, for slanted walls */ angles?: Record<number, number>; fillets?: { center: Point; radius: number; segments: number[] }[] }
 export type Circle = Base & { kind: 'circle'; c: Point; r: number; mr?: Meas | null; h?: number }
 export type Arc = Base & { kind: 'arc'; c: Point; r: number; a0: number; a1: number; mr?: Meas | null }   // degrees, a0 -> a1 clockwise
 export type Text = Base & { kind: 'text'; at: Point; text: string; size: number; color?: string; bold?: boolean; align?: 'start' | 'middle' | 'end'; rotation?: number }

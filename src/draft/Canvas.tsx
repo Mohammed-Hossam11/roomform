@@ -6,10 +6,11 @@ import { dimItems, layoutDims, type Placed } from './dimsLayout'
 import Shapes from './Shapes'
 import { arcThrough, edge, edgeAngle } from './cad'
 import ObjectLabels from './ObjectLabels'
+import { applyStroke, recognize } from './smart'
 import type { InputMode, Prefs } from './store'
 import { PICK_TOOLS, TOOL_HINT, type Tool } from './tools'
 
-export type CanvasApi = { fit(): void; fitSelection(): void; zoom(ratio: number): void; reveal(p: Point, overlay: DOMRect, bottomDock: boolean): void }
+export type CanvasApi = { fit(): void; fitSelection(): void; zoom(ratio: number): void; reveal(p: Point, overlay: DOMRect, bottomDock: boolean): void; frame(pts: Point[], area: { left: number; top: number; right: number; bottom: number }): void }
 export type CanvasProps = {
   doc: Doc; selection: string[]; tool: Tool; prefs: Prefs; unit: Unit; multi: boolean; handles: boolean
   highlight: string | null; editingKey: string | null; polyOpen: boolean
@@ -17,7 +18,7 @@ export type CanvasProps = {
   onCommit(doc: Doc, label?: string): void
   onLive(doc: Doc): void
   onEdit(t: Target, anchor: Point | null): void
-  onNotice(msg: string): void
+  onNotice(msg: string, tone?: 'info' | 'error'): void
   onTool(t: Tool): void
   dimType: 'dist'|'h'|'v'|'circR'|'circD'
   onText(at: Point): void
@@ -37,7 +38,8 @@ type G =
   | { k: 'vertex' | 'corner' | 'radius'; down: Point; moved: number; type: string; base: Doc; id: string; idx: number }
   | { k: 'rotate'; down: Point; moved: number; type: string; base: Doc; id: string; pivot: Point; angle: number }
   | { k: 'opening'; down: Point; moved: number; type: string; base: Doc; item: Opening; start: Point }
-  | { k: 'free'; down: Point; moved: number; type: string; pts: Point[] }
+  | InkDrag<'free'> | InkDrag<'smart'>
+type InkDrag<K> = { k: K; down: Point; moved: number; type: string; pts: Point[]; shown: number }
 const clampZoom = (v: number) => Math.max(.02, Math.min(60, v))
 const mid = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
 const rad = (d: number) => d * Math.PI / 180
@@ -51,7 +53,9 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [live, setLive] = useState<Doc | null>(null)
   const [draft, setDraft] = useState<{ tool: Tool; pts: Point[]; cursor: Point | null; snap: SnapResult | null } | null>(null)
-  const [freePts, setFreePts] = useState<Point[]>([])
+  // Ink is drawn straight into the DOM: re-rendering React for every Pencil sample would add latency.
+  const ink = useRef<SVGPolylineElement>(null), guess = useRef<SVGPathElement>(null), snapDot = useRef<SVGCircleElement>(null), guessAt = useRef(0)
+  const clearInk = () => { host.current?.classList.remove('inking'); ink.current?.setAttribute('points', ''); guess.current?.setAttribute('d', ''); snapDot.current?.setAttribute('r', '0') }
   const [pending, setPending] = useState<{ anchor: Anchor; point: Point; id: string } | null>(null)
   const [pen, setPen] = useState(false)
   const pointers = useRef(new Map<number, Entry>()).current
@@ -84,6 +88,15 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     fit: () => { moved.current = false; fitPoints(allPts(docRef.current)) },
     fitSelection: () => { const ids = new Set(pRef.current.selection); const pts = docRef.current.entities.filter(e => ids.has(e.id)).flatMap(entityPoints); fitPoints(pts.length ? pts : allPts(docRef.current)) },
     zoom: (r: number) => { const e = el.current!; zoomAt(r, { x: e.clientWidth / 2, y: e.clientHeight / 2 }) },
+    // Fit a room into the part of the screen that panels leave free.
+    frame: (pts, area) => {
+      const c = el.current?.getBoundingClientRect(); if (!c || !pts.length) return
+      const x0 = Math.min(...pts.map(q => q.x)), x1 = Math.max(...pts.map(q => q.x)), y0 = Math.min(...pts.map(q => q.y)), y1 = Math.max(...pts.map(q => q.y))
+      const pad = 56, width = Math.max(120, area.right - area.left - pad * 2), height = Math.max(100, area.bottom - area.top - pad * 2)
+      const z = clampZoom(Math.min(width / Math.max(1, x1 - x0), height / Math.max(1, y1 - y0), 12))
+      moved.current = true
+      setView({ z, x: (area.left + area.right) / 2 - c.left - (x0 + x1) / 2 * z, y: (area.top + area.bottom) / 2 - c.top - (y0 + y1) / 2 * z })
+    },
     reveal: (point, overlay, bottomDock) => {
       const canvas = el.current?.getBoundingClientRect()
       if (!canvas?.width || !canvas.height) return
@@ -131,7 +144,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   }, [])
   const docId = doc.id
   useEffect(() => { moved.current = false; fitPoints(allPts(docRef.current)) }, [docId])
-  useEffect(() => { setDraft(null); setPending(null); setLive(null); g.current = null }, [tool, docId])
+  useEffect(() => { setDraft(null); setPending(null); setLive(null); clearInk(); g.current = null }, [tool, docId])
   useEffect(() => {
     const node = el.current!
     const wheel = (e: WheelEvent) => {
@@ -155,7 +168,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest('input,textarea,select,[role=dialog]')) return
-      if (e.key === 'Escape') { g.current = null; pointers.clear(); setLive(null); setDraft(null); setPending(null); p.onPolyOpen(false) }
+      if (e.key === 'Escape') { g.current = null; pointers.clear(); setLive(null); setDraft(null); setPending(null); clearInk(); p.onPolyOpen(false) }
       else if (e.key === 'Enter' && draft?.tool === 'poly') finishPoly(false)
     }
     window.addEventListener('keydown', key)
@@ -354,7 +367,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     if (e.pointerType === 'pen') { for (const [id, h] of pointers) if (h.type === 'touch') pointers.delete(id); g.current = null; penDown.current = true; setPen(true) }
     const sp = local(e)
     pointers.set(e.pointerId, { pointer: sp, type: e.pointerType })
-    if (pointers.size !== 1) { g.current = null; setLive(null); setDraft(d => d && d.tool === 'poly' ? d : null); return }
+    if (pointers.size !== 1) { g.current = null; clearInk(); setLive(null); setDraft(d => d && d.tool === 'poly' ? d : null); return }
     const t = pRef.current.tool, d = docRef.current, w = toWorld(sp), type = e.pointerType, z = viewRef.current.z
     const base = { down: sp, moved: 0, type }
     if (e.button === 1 || t === 'pan') { g.current = { k: 'pan', ...base }; return }
@@ -379,7 +392,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
       }
       g.current = { k: 'tap', ...base }; return
     }
-    if (t === 'free') { g.current = { k: 'free', ...base, pts: [w] }; return }
+    if (t === 'free' || t === 'smart') { clearInk(); host.current?.classList.add('inking'); g.current = { k: t as 'free', ...base, pts: [w], shown: 0 }; return }
     if (t === 'line' || t === 'rect' || t === 'circle') {
       const start = draft && draft.tool === t && draft.pts.length === 1 ? draft.pts[0] : snap(w, type).point
       g.current = { k: 'draw', ...base, start }; return
@@ -413,7 +426,17 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     switch (cur.k) {
       case 'pan': zoomAt(1, entry.pointer, sp); break
       case 'tap': if (cur.moved >= slop(cur.type)) zoomAt(1, entry.pointer, sp); break
-      case 'free': { const last = cur.pts[cur.pts.length - 1]; if (dist(toScreen(last), sp) > 3) { cur.pts.push(w); setFreePts([...cur.pts]) } break }
+      case 'free': case 'smart': {
+        const box = e.currentTarget.getBoundingClientRect()
+        const samples = e.nativeEvent.getCoalescedEvents?.() ?? []
+        for (const sample of samples.length ? samples : [e.nativeEvent]) {
+          const at = { x: sample.clientX - box.left, y: sample.clientY - box.top }
+          if (dist(toScreen(cur.pts[cur.pts.length - 1]), at) > 2) cur.pts.push(toWorld(at))
+        }
+        if (cur.pts.length !== cur.shown) { cur.shown = cur.pts.length; ink.current?.setAttribute('points', cur.pts.map(q => { const s = toScreen(q); return `${s.x.toFixed(1)},${s.y.toFixed(1)}` }).join(' ')) }
+        if (cur.k === 'smart') previewStroke(cur.pts)
+        break
+      }
       case 'draw': {
         if (cur.moved < slop(cur.type)) break
         const s = snap(w, cur.type, pRef.current.tool === 'line' ? cur.start : undefined)
@@ -481,12 +504,21 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   function up(e: RPE<SVGSVGElement>) {
     if (!release(e.pointerId)) return
     const cur = g.current; g.current = null
-    setFreePts([])
+    clearInk()
     if (!cur) { setLive(null); return }
     const sp = local(e), w = toWorld(sp), isTap = cur.moved < slop(cur.type)
     const t = pRef.current.tool
     if (cur.k === 'pan' || cur.k === 'tap') { if (isTap && cur.k === 'tap') tapAt(w, cur.type, sp); return }
-    if (cur.k === 'free') {
+    if (cur.k === 'smart' || cur.k === 'free') {
+      if (cur.k === 'smart') {
+      setDraft(null)
+      if (isTap) return
+      const d = docRef.current, smart = prefs.smart
+      const r = applyStroke(d, [...cur.pts, w], 1 / viewRef.current.z, { ...smart, snap: smart.snap && prefs.snapEnabled !== false && !alt.current }, prefs.snap.grid ? prefs.gridSize : 0)
+      if (!r) return
+      p.onCommit(r.doc); p.onNotice(r.note, 'info'); p.onSelect([])
+      return
+      }
       setDraft(null)
       if (cur.pts.length > 2 && !isTap) {
         const d = docRef.current
@@ -513,7 +545,23 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     if (broken && !d.entities.some(x => x.id === broken.id && validateOpening(d, x as Opening))) { p.onNotice(`${broken.name} would no longer fit in its wall, so nothing was changed.`); return }
     p.onCommit(result, cur.k === 'move' || cur.k==='opening' ? 'Moved' : cur.k==='rotate'?'Rotated':'Resized')
   }
-  function cancel(e: RPE<SVGSVGElement>) { release(e.pointerId); if (!pointers.size) { g.current = null; setLive(null); setDraft(d => d && d.tool === 'poly' ? d : null) } setFreePts([]) }
+  function cancel(e: RPE<SVGSVGElement>) { release(e.pointerId); if (!pointers.size) { g.current = null; setLive(null); setDraft(d => d && d.tool === 'poly' ? d : null) } clearInk() }
+
+  /** Live Smart Draw preview: the shape that lifting the Pencil now would create. */
+  function previewStroke(pts: Point[]) {
+    const now = performance.now()
+    if (now - guessAt.current < 90) return
+    guessAt.current = now
+    const smart = prefs.smart, z = viewRef.current.z
+    const shape = smart.recognize ? recognize(pts, 1 / z, { ...smart, snap: smart.snap && prefs.snapEnabled !== false }) : null
+    guess.current?.setAttribute('d', shape?.certain ? shape.pts.map((q, i) => { const s = toScreen(q); return `${i ? 'L' : 'M'}${s.x.toFixed(1)} ${s.y.toFixed(1)}` }).join('') + (shape.closed ? 'Z' : '') : '')
+    // Show where the stroke will join: its own start, or the end of an earlier open line.
+    const tip = pts[pts.length - 1]
+    const ends = docRef.current.entities.flatMap(e => e.kind === 'poly' && !e.closed ? [e.pts[0], e.pts[e.pts.length - 1]] : [])
+    const hit = smart.snap && [...(pts.length > 12 ? [pts[0]] : []), ...ends].find(q => dist(q, tip) * z < 30)
+    if (hit) { const s = toScreen(hit); snapDot.current?.setAttribute('cx', String(s.x)); snapDot.current?.setAttribute('cy', String(s.y)) }
+    snapDot.current?.setAttribute('r', hit ? '9' : '0')
+  }
 
   // polyline: each click adds a point (separate from the drag state machine so taps are never lost)
   function polyTap(e: RPE<SVGSVGElement>) {
@@ -606,7 +654,9 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
       {sn && sn.guides.map((gd, i) => { const a = tx(gd.a), b = tx(gd.b); return <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} className="rf-guide" /> })}
       {sn && sn.kind !== 'none' && sn.kind !== 'grid' && (() => { const s = tx(sn.point); return <g className="rf-snap"><circle cx={s.x} cy={s.y} r={7} /><text x={s.x + 11} y={s.y - 9}>{sn.kind}</text></g> })()}
       {prevShape}
-      {freePts.length > 1 && <polyline className="rf-ghost" points={freePts.map(q => { const s = tx(q); return `${s.x},${s.y}` }).join(' ')} />}
+      <path ref={guess} className="rf-ghost rf-guess" />
+      <polyline ref={ink} className="rf-ink" />
+      <circle ref={snapDot} className="rf-pend" r={0} />
       {pending && (() => { const s = tx(pending.point); return <circle cx={s.x} cy={s.y} r={9} className="rf-pend" /> })()}
       {rotation&&(()=>{const a=tx(rotation.at),b=tx(rotation.pivot);return <g className="rf-rotate-handle"><line x1={a.x} y1={a.y} x2={b.x} y2={b.y}/><circle cx={a.x} cy={a.y} r={10}/><circle cx={b.x} cy={b.y} r={3}/></g>})()}
       {hs.map(h => { const s = tx(h.at); return <rect key={h.kind + h.idx} x={s.x - 6} y={s.y - 6} width={12} height={12} rx={3} className="rf-handle" data-handle={h.kind} /> })}
@@ -619,7 +669,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
       const pt=tx(mid(...a));return <button key={item.id} className="rf-dimlbl derived" style={{left:pt.x,top:pt.y-21,transform:'translate(-50%,-50%)'}} onClick={()=>p.onAngle(item.id)}>{b.toFixed(1)}°</button>
     })}</div>
     {pen && <div className="rf-pen"><span />Pencil active · fingers pan and zoom</div>}
-    {!doc.entities.length && !draft && <div className="rf-empty"><b>Start your sketch</b>Draw with the Pencil, or pick Rectangle and drag.<small>{TOOL_HINT[tool]}</small></div>}
+    {!doc.entities.length && !draft && <div className="rf-empty"><b>Start your sketch</b>{tool === 'smart' ? 'Draw the rough shape of the room. It snaps into straight walls.' : 'Pick Smart Draw to sketch a room, or a tool from the toolbar.'}<small>{TOOL_HINT[tool]}</small></div>}
     <div className="rf-scalebar" aria-hidden="true"><i style={{ width: scalePx }} /><span>{scaleCm >= 100 ? `${scaleCm / 100} m` : `${scaleCm} cm`}</span></div>
   </div>
 })

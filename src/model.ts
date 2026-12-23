@@ -21,6 +21,8 @@ export const WALL_NAMES: WallName[] = ['top', 'right', 'bottom', 'left']
 export type Appearance = { walls: Record<'all'|WallName,string>; floor: { material: FloorMaterial; baseColor: string; direction: 'horizontal'|'vertical' }
   /** Optional per-wall surface (stripes, wallpaper, wood). Absent = plain paint. */
   finish?: Partial<Record<WallName,WallFinish>>
+  /** Construction stage / wall preset. Absent = the finished interior. Render-only: geometry never changes. */
+  surface?: import('./surfaces').Surface
   /** Optional ceiling look. Absent = the original white ceiling. */
   ceiling?: CeilingSpec }
 export const floorPresets: Record<FloorMaterial,{name:string;color:string;kind:'wood'|'tile'|'marble'|'plain'}> = {
@@ -39,6 +41,8 @@ export function defaultAppearance():Appearance { return {walls:{all:'#ece8df',to
 export type Furniture = {
   edge?: string
   draftCutouts?: import('./draft/model').Point[][]
+  /** A column or internal wall drawn in Draft: part of the building, shown at every construction stage. */
+  structural?: 'column' | 'wall'
   draftWardrobe?: Pick<import('./draft/model').Wardrobe, 'upperH' | 'upperDoors' | 'lowerDoors' | 'panel' | 'shelves' | 'drawers' | 'compartments'>
   id: string; kind: FurnitureKind; name: string; width: number; depth: number; height: number
   x: number; y: number; rotation: number; color: string; material: Material; rugShape?: 'rectangle'|'circle'; accent?: string
@@ -355,6 +359,7 @@ export function normalizeProject(input:unknown,strict=false):Project {
     if(!layout || !Array.isArray(layout.furniture)) throw new Error('Invalid design data')
     const base=defaultAppearance(), ap=layout.appearance
     const appearance:Appearance={walls:{...base.walls,...Object.fromEntries((['all','top','right','bottom','left'] as const).map(k=>[k,validColor(ap?.walls?.[k],base.walls[k])]))},floor:{material:floorPresets[ap?.floor?.material as FloorMaterial]?ap.floor.material:'light-oak',baseColor:validColor(ap?.floor?.baseColor,base.floor.baseColor),direction:ap?.floor?.direction==='vertical'?'vertical':'horizontal'}}
+    if(['brick','block','cement','paint','finished'].includes(ap?.surface))appearance.surface=ap.surface
     const wf=readFinishes(ap?.finish); if(wf)appearance.finish=wf
     const cl=readCeiling(ap?.ceiling); if(cl)appearance.ceiling=cl
     const furniture:Furniture[]=[]
