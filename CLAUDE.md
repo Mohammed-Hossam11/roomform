@@ -133,3 +133,20 @@ Pushing to `main` deploys https://mohammed-hossam11.github.io/roomform/ via
   with `npm install --no-save playwright` and install Chromium and WebKit binaries.
   The browser test uses isolated contexts and writes screenshots and sample exports
   to ignored paths. Set `ROOMFORM_WEBKIT_EXECUTABLE` to use an existing WebKit binary.
+
+
+## Phase 4: drafting, construction stages and walkthrough
+
+- `draft/smart.ts` (Smart Draw) turns strokes into editable polygons. Uncertain strokes stay as freehand
+  annotations; never force geometry. `draft/survey.ts` (Quick Measure) applies room-wall readings with
+  confirmed lengths held fixed; a confirmed reading is only cleared through the explicit unlock action.
+- The Draft toolbar is Select, Smart Draw, Line, Shapes, Door, Window, Measure, Text, More (`draft/tools.ts`).
+  New tools go in Shapes or a More group, not the primary row.
+- `appearance.surface` (`brick`, `block`, `cement`, `paint`; absent = finished) is render-only: it must never
+  change geometry or furniture. `surfaces.ts` holds the procedural textures and world-space UVs.
+  `Furniture.structural` marks columns and internal walls that stay visible while unfinished.
+- `walk.ts` is the pure Inside Room collision model (walls as segments, open doors as gaps). The joystick
+  shows on coarse pointers only; desktop uses WASD / arrows.
+- Browser tests: build, then `npx vite preview --base /roomform/ --port 4173` (in Git Bash prefix
+  `MSYS_NO_PATHCONV=1`), then run `tests/phase3.browser.mjs`, `tests/phase4.browser.mjs` and
+  `tests/draft-ipad.browser.mjs` with `npx tsx`. The Phase 4 screenshots need `ffmpeg` on PATH.

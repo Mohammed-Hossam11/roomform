@@ -241,3 +241,4 @@ html.roomform-draft-open,html.roomform-draft-open body{overflow:hidden;overscrol
 /* Opening details sit below the drawing so they never cover the wall dimensions above it. */
 .rf-opening-info{top:auto;left:50%;bottom:30px;transform:translateX(-50%);width:max-content;justify-content:center}
 @media(max-width:899px){.rf-opening-info{bottom:100px}.rf-stage[data-survey] .rf-palette{display:none}}
+.rf-palette{z-index:10}

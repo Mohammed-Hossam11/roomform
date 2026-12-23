@@ -16,15 +16,16 @@ const gpu = { args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklis
 const errors = [], passed = []
 const ok = name => { passed.push(name); console.log('ok', name) }
 
-async function open(browser, width, height, { docs, touch = true } = {}) {
+async function open(browser, width, height, { docs, studio, touch = true } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 1 })
-  await context.addInitScript(docs => {
+  await context.addInitScript(([docs, studio]) => {
     if (sessionStorage.getItem('p4')) return
     sessionStorage.setItem('p4', '1')
     localStorage.setItem('roomform-splash', '{"loads":1}')
     localStorage.setItem('roomform-onboarding', 'true')
     if (docs) localStorage.setItem('roomform-drafts-v2', JSON.stringify(docs))
-  }, docs ?? null)
+    if (studio) localStorage.setItem('roomform-studio', JSON.stringify(studio))
+  }, [docs ?? null, studio ?? null])
   const page = await context.newPage()
   page.on('pageerror', e => errors.push(String(e)))
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
@@ -131,6 +132,19 @@ try {
   await p.locator('.rf-scrim').click({ position: { x: 700, y: 500 } }); ok('primary toolbar and grouped menus')
   await p.reload(); await enterDraft(p)
   assert.deepEqual((await draft(p)).entities.find(e => e.role === 'room').me.slice(0, 3).map(m => m.mm), [5200, 1900, 2100]); ok('save and reload keeps readings')
+  d = await draft(p)
+  const doorBefore = d.entities.find(e => e.kind === 'door')
+  await tool(p, 'Select'); await tapWall(p, d.entities.find(e => e.role === 'room'), 4)
+  const info = p.locator('.rf-opening-info')
+  await info.getByRole('button', { name: 'Hinge side' }).click(); await info.getByRole('button', { name: /^Opens/ }).click()
+  const doorAfter = (await draft(p)).entities.find(e => e.kind === 'door')
+  assert.notEqual(doorAfter.hinge, doorBefore.hinge); assert.notEqual(doorAfter.swing, doorBefore.swing); ok('door hinge and opening direction are editable')
+  await tool(p, 'Text'); await p.mouse.click(...await screen(p, room.pts[0].x + 80, room.pts[0].y + 80))
+  await p.getByRole('dialog').locator('textarea').fill('غرفة النوم\nBedroom 1')
+  await p.keyboard.press('Control+Enter')
+  if (await p.getByRole('dialog').count()) await p.getByRole('dialog').getByRole('button', { name: /^(Add|Save|Apply|OK|Done)/ }).first().click()
+  assert.ok((await draft(p)).entities.some(e => e.kind === 'text' && e.text === 'غرفة النوم\nBedroom 1'))
+  await shot(p, '18-arabic-english-label'); ok('Arabic and English multiline label is stored intact')
   await a.context.close()
 
   for (const [w, h] of [[1024, 768], [1180, 820], [1366, 1024], [768, 1024], [820, 1180], [834, 1194], [1024, 1366], [390, 844], [320, 568], [1920, 1080]]) {
@@ -194,6 +208,37 @@ try {
   await stage.selectOption('finished'); await p.getByRole('radio', { name: /Cutaway/ }).first().click(); await p.waitForTimeout(1200); await shot(p, '16-finished-furnished-interior')
   made = await studio()
   assert.equal(JSON.stringify([made.room, made.doors, made.windows, made.layouts[0].furniture]), before, 'stages never change geometry or furniture')
+  await stage.selectOption('brick'); await p.waitForTimeout(600)
+  await p.getByRole('button', { name: 'Export', exact: true }).first().click()
+  await p.getByRole('button', { name: '3D model…', exact: true }).click()
+  const exporter = p.getByRole('dialog', { name: 'Export 3D model' })
+  for (const format of ['glb', 'usdz', 'obj']) {
+    await exporter.getByLabel('File format').selectOption(format)
+    await exporter.getByRole('button', { name: 'Prepare model', exact: true }).click()
+    await exporter.getByRole('link', { name: 'Download ' + format.toUpperCase() }).waitFor({ timeout: 60000 })
+  }
+  await p.keyboard.press('Escape'); ok('brick room exports as GLB, USDZ and OBJ')
+  const studioCopy = await stored(p, 'roomform-studio')
+  const t = await open(cr, 1180, 820, { studio: studioCopy })
+  await t.page.getByRole('button', { name: 'Continue Designing' }).click()
+  await t.page.getByRole('button', { name: '3D', exact: true }).first().click()
+  await t.page.locator('.three-stage canvas').waitFor()
+  await t.page.getByRole('button', { name: 'Inside Room', exact: true }).click(); await t.page.waitForTimeout(1000)
+  const where = async () => JSON.parse(await t.page.locator('.three-stage canvas').getAttribute('data-cam')).p
+  const stickBox = await t.page.locator('.walk-stick').boundingBox()
+  assert.ok(stickBox.width >= 100, 'joystick is a comfortable touch size')
+  const from = await where()
+  const at2 = { pointerId: 7, pointerType: 'touch', isPrimary: true, bubbles: true, clientX: stickBox.x + stickBox.width / 2, clientY: stickBox.y + 8 }
+  await t.page.locator('.walk-stick').dispatchEvent('pointerdown', at2)
+  await t.page.waitForTimeout(900)
+  await t.page.locator('.walk-stick').dispatchEvent('pointerup', at2)
+  await t.page.waitForTimeout(200)
+  const to = await where()
+  assert.ok(Math.hypot(to[0] - from[0], to[2] - from[2]) > .3, `joystick moved ${from} to ${to}`)
+  await t.page.waitForTimeout(400)
+  assert.deepEqual(await where(), to, 'releasing the joystick stops walking')
+  await shot(t.page, '17-ipad-walk-joystick'); ok('iPad joystick walks and stops on release (simulated touch)')
+  await t.context.close()
   await stage.selectOption('block'); await p.waitForFunction(() => localStorage.getItem('roomform-studio').includes('"surface":"block"')); await p.reload(); await p.waitForTimeout(800)
   assert.equal((await studio()).layouts[0].appearance.surface, 'block'); ok('construction stages are render-only and persist')
   await b.context.close()

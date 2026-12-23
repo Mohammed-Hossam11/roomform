@@ -84,6 +84,8 @@ try {
     await page.getByRole('button',{name:'Draft',exact:true}).first().tap()
     await page.locator('.rf-stage').waitFor()
     await layout(page,mode,false)
+    // Essential mode hides the unconfirmed twin of a confirmed wall, so show every dimension here.
+    await page.getByLabel('Dimension visibility').selectOption('all')
     const dim=page.locator('[data-dim$=":e0"]')
     await dim.tap()
     const pad=page.getByRole('dialog',{name:'Line 13 — Edge 1',exact:true})

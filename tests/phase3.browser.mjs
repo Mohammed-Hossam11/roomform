@@ -112,6 +112,7 @@ try {
   await enterDraft(p);await modeShots(p)
   await p.getByRole('button',{name:'More tools',exact:true}).click()
   await snap(p,'13-advanced-cad')
+  await p.getByRole('button',{name:'Shapes',exact:true}).click()
   await p.getByRole('button',{name:'Arc',exact:true}).click()
   for(const point of [[635,92],[657,114],[679,92]])await at(p,...point)
   assert.ok((await stored(p,'roomform-drafts-v2'))[0].entities.some(e=>e.kind==='arc'&&e.r>0))
@@ -238,6 +239,9 @@ try {
   const touch=await isolated(browser,1024,768,newDoc('Simulated stylus','room'),true)
   await enterDraft(touch.page)
   const stage=touch.page.locator('.rf-svg')
+  // New sketches start in Smart Draw; this check covers palm rejection with the Rectangle tool.
+  await touch.page.getByRole('button',{name:'Shapes',exact:true}).click()
+  await touch.page.getByRole('button',{name:'Rectangle',exact:true}).click()
   const press=async (type,pointerType,pointerId,x,y)=>{
     const box=await stage.boundingBox()
     await stage.dispatchEvent(type,{pointerType,pointerId,clientX:box.x+x,clientY:box.y+y,button:0,buttons:type==='pointerup'?0:1,bubbles:true})
@@ -251,6 +255,7 @@ try {
   assert.equal(drawing.entities.length,1)
   assert.ok(drawing.entities[0].w>100&&drawing.entities[0].d>100)
   const v0=await stage.getAttribute('data-view')
+  await touch.page.getByRole('button',{name:'More tools',exact:true}).click()
   await touch.page.getByRole('button',{name:'Pan',exact:true}).click()
   await press('pointerdown','touch',4,280,200)
   await press('pointermove','touch',4,310,225)
