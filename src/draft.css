@@ -247,3 +247,22 @@ html.roomform-draft-open,html.roomform-draft-open body{overflow:hidden;overscrol
 /* Wide screens: top right is free canvas; with the keypad docked there, use the bottom left instead. */
 @media(min-width:900px){.rf-draft .toast{left:auto;right:12px;top:118px;bottom:auto;transform:none;animation:none;max-width:300px}.rf-draft .rf-stage[data-keypad]~.toast{right:auto;left:84px;top:auto;bottom:44px}}
 @media(max-width:899px){.rf-draft .toast{bottom:auto;top:calc(64px + env(safe-area-inset-top))}}
+
+/* Generate 3D: whole floor plan or one room, issues and per-room names. */
+.rf-convert.modal{width:min(640px,100%)}
+.rf-convert .rf-convert-preview{height:min(240px,28dvh)}
+.rf-scope{display:flex;gap:4px;padding:4px;margin-bottom:10px;border:1px solid #b9c7c1;border-radius:12px}
+.rf-draft .rf-scope button{flex:1;border:0;border-radius:8px;background:transparent;color:#172c28;font-weight:700}
+.rf-draft .rf-scope button.on{background:#365d50;color:#fff}
+.rf-issues{list-style:none;margin:8px 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.rf-issues li,.rf-excluded{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;border-radius:9px;background:#fff6e8;color:#7a5a1e;font-size:13px}
+.rf-issues li.blocking{background:#fdf3f1;color:#a4483d}
+.rf-issues li>span,.rf-excluded>span{flex:1 1 220px}
+.rf-excluded{margin:6px 0;background:#f2f5f0;color:#55665c}
+.rf-rooms{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+.rf-rooms>div{display:grid;grid-template-columns:auto minmax(0,1.2fr) minmax(0,1fr);gap:8px;align-items:center}
+.rf-convert .rf-rooms input:not([type=checkbox]){min-height:44px;width:100%;min-width:0;font:inherit;font-size:16px;border:1px solid #b9c7c1;border-radius:8px;background:#fff;color:#172c28;padding:8px}
+.rf-convert .rf-rooms select{min-height:44px}
+.rf-rooms .check-row{min-height:44px;min-width:52px;gap:8px}
+.rf-rooms .check-row input{width:22px;height:22px}
+.rf-guided .rf-select{min-height:40px}

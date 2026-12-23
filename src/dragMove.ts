@@ -5,7 +5,8 @@
  */
 import type { Furniture, Project } from './model'
 import { clampInside, inside, interior, mountNearest, snapToWalls } from './geometry'
-import { clampGroup, magnetSnap, resizeModule, translate, unionBounds } from './sofa'
+import { clampGroup, magnetSnap, resizeModule, roomLimits, translate, unionBounds } from './sofa'
+import { isApartment } from './apartment/walls'
 
 export type Pt = { x: number; y: number }
 
@@ -16,12 +17,14 @@ export function moveTo(item: Furniture, members: Furniture[], all: Furniture[], 
     if (snap) { tx = Math.round(tx / 5) * 5; ty = Math.round(ty / 5) * 5 }
     let moved = translate(members, tx - item.x, ty - item.y)
     if (snap) {
-      const u = unionBounds(moved), r = interior(project), th = 12
+      const u = unionBounds(moved), r = roomLimits(moved, project) ?? interior(project), th = 12
       const sx = Math.abs(u.minX - r.left) < th ? r.left - u.minX : Math.abs(r.right - u.maxX) < th ? r.right - u.maxX : 0
       const sy = Math.abs(u.minY - r.top) < th ? r.top - u.minY : Math.abs(r.bottom - u.maxY) < th ? r.bottom - u.maxY : 0
       moved = translate(moved, sx, sy)
     }
     const fitted = clampGroup(moved, project)
+    // In an apartment a group never drags through a wall.
+    if (fitted && isApartment(project) && !fitted.every(f => inside(f, project))) return null
     return fitted && fitted.some((f, i) => f.x !== members[i].x || f.y !== members[i].y) ? fitted : null
   }
   if (item.mount === 'wall') {

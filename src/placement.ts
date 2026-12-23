@@ -7,7 +7,7 @@
 import type { Furniture, FurnitureKind, Project } from './model'
 import { isMirrorKind } from './model'
 import { isArtKind, isCeilingKind } from './fixtures'
-import { canSupport, clampInside, collides, doorBlocked, findSupport, inside, mountNearest, overlaps, restsOnSurfaces, snapToWalls, topOf, warnings } from './geometry'
+import { canSupport, ceilingAt, clampInside, collides, doorBlocked, findSupport, inside, mountNearest, overlaps, restsOnSurfaces, snapToWalls, topOf, warnings } from './geometry'
 
 export type PlaceClass = 'floor' | 'tabletop' | 'wall' | 'ceiling'
 /** Where the pointer ray landed: plan position (cm), height above the floor (cm) and what was hit. */
@@ -30,7 +30,8 @@ const bad = (item: Furniture, reason: string, base: number, cls: PlaceClass): Re
 const FIXED_ELEVATION: FurnitureKind[] = ['art-curtain', 'art-blind', 'art-panel']
 
 export function resolvePlacement(project: Project, furniture: Furniture[], proto: Furniture, hit: Hit, rot: number, snap: boolean): Resolved {
-  const RC = project.room.ceiling, cls = placeClass(proto)
+  // The ceiling of the room under the pointer (apartment rooms may differ).
+  const RC = ceilingAt(hit, project), cls = placeClass(proto)
   const base0: Furniture = { ...proto, supportId: undefined }
 
   if (cls === 'ceiling') {
@@ -49,7 +50,7 @@ export function resolvePlacement(project: Project, furniture: Furniture[], proto
     const issue = warnings(placed, furniture, project).find(w => !ignore.includes(w))
     if (issue) return bad(placed, issue, placed.elevation ?? 0, cls)
     const e0 = placed.elevation ?? 0, e1 = e0 + placed.height
-    const clash = furniture.find(o => o.id !== placed.id && o.mount === 'wall' && o.wall === placed.wall && Math.abs((o.along ?? 0) - (placed.along ?? 0)) < (o.width + placed.width) / 2 - 1
+    const clash = furniture.find(o => o.id !== placed.id && o.mount === 'wall' && (o.edge || placed.edge ? o.edge === placed.edge : o.wall === placed.wall) && Math.abs((o.along ?? 0) - (placed.along ?? 0)) < (o.width + placed.width) / 2 - 1
       && (o.elevation ?? 0) < e1 && e0 < (o.elevation ?? 0) + o.height && !FIXED_ELEVATION.includes(o.kind) && !FIXED_ELEVATION.includes(placed.kind))
     if (clash) return bad(placed, `Overlaps ${clash.name} on this wall`, e0, cls)
     // Never hang something behind or inside a wardrobe, shelf or other furniture standing at this wall.

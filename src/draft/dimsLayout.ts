@@ -8,7 +8,8 @@ export type DimItem = { key: string; a: Point; b: Point; text: string; status: S
 const mmText = (cm: number, unit: Unit) => formatMm(Math.round(cm * 10), unit) + ' ' + unit
 const centroidOf = (pts: Point[]) => pts.length > 2 ? { x: pts.reduce((s, p) => s + p.x, 0) / pts.length, y: pts.reduce((s, p) => s + p.y, 0) / pts.length } : null
 
-export function dimItems(doc: Doc, mode: DimMode, selected: string[], unit: Unit, editing = ''): DimItem[] {
+/** `tolerance` (cm) is how far a confirmed reading may differ from the drawn wall before it is a conflict. */
+export function dimItems(doc: Doc, mode: DimMode, selected: string[], unit: Unit, editing = '', tolerance = .1): DimItem[] {
   const out: DimItem[] = [], sel = new Set(selected)
   const family = (e: Entity) => sel.has(e.id) || (!!e.parent && sel.has(e.parent))
   // Walls that currently carry door/window offsets move their own length to the outer track.
@@ -34,7 +35,7 @@ export function dimItems(doc: Doc, mode: DimMode, selected: string[], unit: Unit
       const derived = derivedWalls(e)
       const lens = e.pts.map((a, i) => { const b = e.pts[(i + 1) % e.pts.length]; return Math.hypot(b.x - a.x, b.y - a.y) })
       const rectangle = e.closed && n === 4 && e.pts.every((a, i) => { const b = e.pts[(i + 1) % 4]; return Math.abs(a.x - b.x) < .01 || Math.abs(a.y - b.y) < .01 })
-      const statusOf = (i: number): Status => e.pendingReadings?.[i] ? 'conflict' : e.me[i] ? Math.abs(e.me[i]!.mm - lens[i] * 10) > 1.01 ? 'conflict' : 'confirmed' : derived.has(i) ? 'derived' : 'estimated'
+      const statusOf = (i: number): Status => e.pendingReadings?.[i] ? 'conflict' : e.me[i] ? Math.abs(e.me[i]!.mm - lens[i] * 10) > tolerance * 10 + .01 ? 'conflict' : 'confirmed' : derived.has(i) ? 'derived' : 'estimated'
       // A rectangle reads once per direction: show the measured wall of each equal pair.
       const rank = (i: number) => ({ conflict: 3, confirmed: 2, derived: 0, estimated: 1 })[statusOf(i)]
       const twin = (i: number) => {
@@ -46,7 +47,7 @@ export function dimItems(doc: Doc, mode: DimMode, selected: string[], unit: Unit
       for (let i = 0; i < n; i++) {
         if (e.fillets?.some(f => f.segments.includes(i)) || twin(i)) continue
         const a = e.pts[i], b = e.pts[(i + 1) % e.pts.length], len = lens[i]
-        out.push({ key: `${e.id}:e${i}`, a, b, text: mmText(len, unit), status: statusOf(i), normal: sign && len ? { x:sign*(b.y-a.y)/len,y:-sign*(b.x-a.x)/len } : undefined, target: { kind: 'polyEdge', id: e.id, index: i }, owner: e.id, centroid: cen, outer: true, track: openWalls.has(e.id + '|' + i) ? 1 : 0 })
+        out.push({ key: `${e.id}:e${i}`, a, b, text: e.me[i] && statusOf(i) === 'confirmed' ? formatMm(e.me[i]!.mm, unit) + ' ' + unit : mmText(len, unit), status: statusOf(i), normal: sign && len ? { x:sign*(b.y-a.y)/len,y:-sign*(b.x-a.x)/len } : undefined, target: { kind: 'polyEdge', id: e.id, index: i }, owner: e.id, centroid: cen, outer: true, track: openWalls.has(e.id + '|' + i) ? 1 : 0 })
       }
     } else if (e.kind === 'arc') {
       const angle = (e.a0 + ((e.a1-e.a0+360)%360)/2)*Math.PI/180

@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type PointerEvent as RPE, type ReactElement } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPE, type ReactElement } from 'react'
 import { bboxOf, byId, cmToMm, corners, entityPoints, newCircle, newPoly, newRect, PROJECT_TYPES, tidy, tidyPt, uid, type Anchor, type Dim, type Doc, type Entity, type Opening, type Point, type Poly, type Rect, type Role, type Unit, type Wardrobe } from './model'
 import { closestOnSegment, dist, extendSegment, hitTest, isSimplePolygon, snapPoint, trimSegment, type SnapResult } from './geom'
 import { deleteEntities, family, moveEntities, newOpening, openingGeometry, rotateEntity, validateOpening, wallHit, type Target } from './ops'
@@ -7,6 +7,10 @@ import Shapes from './Shapes'
 import { arcThrough, edge, edgeAngle } from './cad'
 import ObjectLabels from './ObjectLabels'
 import { applyStroke, recognize } from './smart'
+import { detectRooms, type DetectedRoom } from '../apartment/detect'
+import { isNewRoom, nextRoomName, openingClash, roomOfSelection } from './rooms'
+import { labelRooms, RoomFills, RoomNames, type Box } from './RoomLayer'
+import { pointInPolygon } from './geom'
 import type { InputMode, Prefs } from './store'
 import { PICK_TOOLS, TOOL_HINT, type Tool } from './tools'
 
@@ -14,6 +18,9 @@ export type CanvasApi = { fit(): void; fitSelection(): void; zoom(ratio: number)
 export type CanvasProps = {
   doc: Doc; selection: string[]; tool: Tool; prefs: Prefs; unit: Unit; multi: boolean; handles: boolean
   highlight: string | null; editingKey: string | null; polyOpen: boolean
+  /** Room being measured, tinted like a selection. */
+  activeRoom?: string | null
+  onRenameRoom(room: DetectedRoom): void
   onSelect(ids: string[]): void
   onCommit(doc: Doc, label?: string): void
   onLive(doc: Doc): void
@@ -61,6 +68,8 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   const pointers = useRef(new Map<number, Entry>()).current
   const g = useRef<G | null>(null)
   const textTap = useRef({ id:'', at:0 }), edgeTap=useRef({key:'',at:0})
+  /** Selection as it was before this press, which may itself select something. */
+  const selAtDown = useRef<string[]>([])
   const penDown = useRef(false), penSeen = useRef(false), alt = useRef(false), moved = useRef(false)
   const docRef = useRef(doc); docRef.current = doc
   const shown = live ?? doc
@@ -212,8 +221,9 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     if (t === 'rect') {
       const w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y)
       if (w < 1 || h < 1) return p.onNotice('That rectangle is too small.')
-      const r = newRect(Math.min(a.x, b.x), Math.min(a.y, b.y), w, h, role, nameFor(d, role, 'Object'))
-      if (role === 'room') r.h = 280
+      let r = newRect(Math.min(a.x, b.x), Math.min(a.y, b.y), w, h, role, nameFor(d, role, 'Object'))
+      if (role !== 'room' && isNewRoom(d, corners(r))) r = { ...r, role: 'room', name: nextRoomName(d) }
+      if (r.role === 'room') r.h = 280
       add(r); p.onTool('select')
     } else if (t === 'line') {
       if (dist(a, b) < 1) return p.onNotice('That line is too short.')
@@ -229,8 +239,9 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     if (pts.length < 2) { setDraft(null); p.onPolyOpen(false); return }
     const d = docRef.current, role = close ? roleFor(d) : 'custom'
     if (close && (pts.length < 3 || !isSimplePolygon(pts))) { p.onNotice(pts.length < 3 ? 'A closed shape needs at least 3 points.' : 'The outline crosses itself. Move a point or finish it open.'); return }
-    const e = newPoly(pts, close, role, close ? nameFor(d, role, 'Shape') : `Polyline ${d.entities.length + 1}`)
-    if (close && role === 'room') e.h = 280
+    let e = newPoly(pts, close, role, close ? nameFor(d, role, 'Shape') : `Polyline ${d.entities.length + 1}`)
+    if (close && role !== 'room' && isNewRoom(d, pts)) e = { ...e, role: 'room', name: nextRoomName(d) }
+    if (close && e.role === 'room') e.h = 280
     setDraft(null); p.onPolyOpen(false); add(e)
   }
   useEffect(() => { const h = (ev: Event) => { const t = (ev as CustomEvent).detail; if (t === 'close') finishPoly(true); else if (t === 'finish') finishPoly(false); else if (t === 'undo') { setDraft(d => d && d.pts.length > 1 ? { ...d, pts: d.pts.slice(0, -1) } : null) } }; window.addEventListener('draft-poly', h); return () => window.removeEventListener('draft-poly', h) })
@@ -251,8 +262,22 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   function tapAt(w: Point, type: string, screen: Point) {
     const d = docRef.current, z = viewRef.current.z, tol = tolPx(type) / z, t = pRef.current.tool
     if (t === 'select') {
-      const oid = openingAt(d, w, tol), h = oid ? null : hitTest(d, w, tol), id = oid ?? h?.id
-      if (!id) return p.onSelect([])
+      const oid = openingAt(d, w, tol), h = oid ? null : hitTest(d, w, tol)
+      let id = oid ?? h?.id
+      // A tap on a room's name, or inside a room made of separate wall lines, picks that room.
+      const list = detectRooms(d).rooms
+      const label = !oid && !pRef.current.multi ? names.find(n => Math.abs(n.x - screen.x) < n.w / 2 && Math.abs(n.y - screen.y) < n.h / 2) : undefined
+      if (label && (!h || h.part === 'body')) {
+        const room = list.find(r => r.entity === label.id)
+        if (room && (!h || h.id === room.entity)) {
+          if (roomOfSelection(list, selAtDown.current)?.entity === room.entity) return p.onRenameRoom(room)
+          return p.onSelect(room.lines ?? [room.entity])
+        }
+      }
+      if (!id) {
+        const room = list.find(r => r.lines && pointInPolygon(w, r.pts))
+        return p.onSelect(room?.lines ?? [])
+      }
       const ent = byId(d,id)
       if (ent?.kind === 'text') {
         const now = performance.now()
@@ -282,7 +307,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
       const wh = wallHit(d, e.id, h.index, w); if (!wh) return p.onNotice('That edge cannot hold a door or window.')
       const n = d.entities.filter(x => x.kind === t).length
       const op = newOpening(t, e.id, wh.side, wh.offset, wh.length, 'h' in e && e.h ? e.h : 280, n)
-      const bad = validateOpening(d, op)
+      const bad = validateOpening(d, op) ?? openingClash(d, op)
       if (bad) return p.onNotice(bad)
       add(op, 'Placed'); p.onTool('select')
     } else if (t === 'text') p.onText(w)
@@ -369,6 +394,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     pointers.set(e.pointerId, { pointer: sp, type: e.pointerType })
     if (pointers.size !== 1) { g.current = null; clearInk(); setLive(null); setDraft(d => d && d.tool === 'poly' ? d : null); return }
     const t = pRef.current.tool, d = docRef.current, w = toWorld(sp), type = e.pointerType, z = viewRef.current.z
+    selAtDown.current = pRef.current.selection
     const base = { down: sp, moved: 0, type }
     if (e.button === 1 || t === 'pan') { g.current = { k: 'pan', ...base }; return }
     const rotation=rotationHandle(d)
@@ -460,7 +486,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
         if(!geometry)break
         const offset=tidy(Math.max(0,cur.item.offset+(w.x-cur.start.x)*geometry.dir.x+(w.y-cur.start.y)*geometry.dir.y))
         const item={...cur.item,offset}
-        if(!validateOpening(cur.base,item))setLive({...cur.base,entities:cur.base.entities.map(e=>e.id===item.id?item:e)})
+        if(!validateOpening(cur.base,item)&&!openingClash(cur.base,item))setLive({...cur.base,entities:cur.base.entities.map(e=>e.id===item.id?item:e)})
         break
       }
       case 'rotate': {
@@ -578,7 +604,7 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
   /* ---------- scene ---------- */
   const z = view.z
   const tx = (q: Point) => ({ x: q.x * z + view.x, y: q.y * z + view.y })
-  const items = useMemo(() => dimItems(shown, prefs.dimMode, p.selection, p.unit, p.editingKey ?? ''), [shown, prefs.dimMode, p.selection, p.unit, p.editingKey])
+  const items = useMemo(() => dimItems(shown, prefs.dimMode, p.selection, p.unit, p.editingKey ?? '', prefs.tolerance), [shown, prefs.dimMode, p.selection, p.unit, p.editingKey, prefs.tolerance])
   const placed = useMemo(() => layoutDims(items, q => ({ x: q.x * view.z + view.x, y: q.y * view.z + view.y }), size, shown.labelOff ?? {}, p.editingKey ?? ''), [items, view, size, shown.labelOff, p.editingKey])
   const bad = useMemo(() => {
     const ids: string[] = []
@@ -586,6 +612,27 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
     return ids
   }, [shown, items])
   const selected = new Set(p.selection)
+  const rooms = useMemo(() => detectRooms(shown).rooms, [shown])
+  const picked = roomOfSelection(rooms, p.activeRoom ? [p.activeRoom] : p.selection)?.entity ?? null
+  // Room names step aside from the menus and panels that float over the canvas.
+  const [panels, setPanels] = useState<Box[]>([])
+  useLayoutEffect(() => {
+    const canvas = el.current?.getBoundingClientRect(), stage = host.current?.parentElement
+    if (!canvas || !stage) return
+    const found = [...stage.querySelectorAll('.rf-ctx,.rf-opening-info,.rf-survey,.rf-guided,.rf-quick,.rf-keypad,.rf-poly,.rf-zoom,.rf-display,.rf-palette,.rf-cad-controls,.rf-smart>.rf-btn')].map(node => {
+      const b = node.getBoundingClientRect()
+      return { x: Math.round(b.left - canvas.left + b.width / 2), y: Math.round(b.top - canvas.top + b.height / 2), w: Math.round(b.width), h: Math.round(b.height) }
+    })
+    if (JSON.stringify(found) !== JSON.stringify(panels)) setPanels(found)
+  })
+  const names = labelRooms(rooms, tx, size, placed, panels)
+  // Room outlines that are still "custom" shapes get the room label only, not an object label as well.
+  const objectDoc = useMemo(() => {
+    const ids = new Set(rooms.map(r => r.entity))
+    return { ...shown, entities: shown.entities.map(e => ids.has(e.id) && e.role !== 'room' ? { ...e, role: 'room' as const } : e) }
+  }, [shown, rooms])
+  // Doors and windows are drawn last so a neighbouring room's wall never paints over them.
+  const ordered = useMemo(() => ({ ...shown, entities: [...shown.entities].sort((a, b) => Number(a.kind === 'door' || a.kind === 'window') - Number(b.kind === 'door' || b.kind === 'window')) }), [shown])
   const hs = handlesOf(shown), rotation=rotationHandle(doc)
 
   // grid
@@ -648,11 +695,13 @@ const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(p, ref) {
       </defs>
       {prefs.grid && <><rect width="100%" height="100%" fill="url(#rf-g1)" />{prefs.majorGrid && <rect width="100%" height="100%" fill="url(#rf-g2)" />}</>}
       {prefs.rulers && <Rulers view={view} size={size} />}
-      <Shapes doc={shown} selection={p.selection} bad={bad} tx={tx} z={z} />
-      <ObjectLabels doc={shown} selected={selected} tx={tx} size={size} dims={placed} />
+      <RoomFills rooms={rooms} picked={picked} tx={tx} />
+      <Shapes doc={ordered} selection={p.selection} bad={bad} tx={tx} z={z} />
+      <ObjectLabels doc={objectDoc} selected={selected} tx={tx} size={size} dims={[...placed, ...names.map(n => ({ ...placed[0], x: n.x, y: n.y, w: n.w, rot: 0 }))]} />
       {placed.map(it => <DimLines key={it.key} it={it} hl={p.highlight === it.key || p.editingKey === it.key} sel={selected.has(it.owner)} />)}
       {sn && sn.guides.map((gd, i) => { const a = tx(gd.a), b = tx(gd.b); return <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} className="rf-guide" /> })}
       {sn && sn.kind !== 'none' && sn.kind !== 'grid' && (() => { const s = tx(sn.point); return <g className="rf-snap"><circle cx={s.x} cy={s.y} r={7} /><text x={s.x + 11} y={s.y - 9}>{sn.kind}</text></g> })()}
+      <RoomNames names={names} picked={picked} />
       {prevShape}
       <path ref={guess} className="rf-ghost rf-guess" />
       <polyline ref={ink} className="rf-ink" />

@@ -1,6 +1,8 @@
 import type { Furniture } from './model'
 import { uid } from './compat'
-import { bounds, interior, type RoomLike } from './geometry'
+import { bounds, inside, interior, type RoomLike } from './geometry'
+import { isApartment } from './apartment/walls'
+import { roomAt, slabAt, spaceBox, spaceFrames } from './apartment/rooms'
 
 /** Cloud Haven modular sofa (visualisation). Overall 320 × 195 × 80 cm:
  *  seat width 270 + two 25 cm arms; standard seat depth 72 + 33 cm back = 105;
@@ -76,9 +78,31 @@ export function unionBounds(items: Furniture[]) {
   return { minX: Math.min(...bs.map(b => b.minX)), maxX: Math.max(...bs.map(b => b.maxX)), minY: Math.min(...bs.map(b => b.minY)), maxY: Math.max(...bs.map(b => b.maxY)) }
 }
 export function translate(items: Furniture[], dx: number, dy: number) { return items.map(f => ({ ...f, x: f.x + dx, y: f.y + dy })) }
-/** Moves a set of items the minimum amount so their combined footprint is inside the room. */
+type Limits = { left: number; top: number; right: number; bottom: number }
+/** The box of the apartment room a set of items is in, pulled in by the walls on its sides. Null outside every
+ *  room, and for single rooms. */
+export function roomLimits(items: Furniture[], project: RoomLike): Limits | null {
+  if (!isApartment(project)) return null
+  const spaces = project.room.spaces!, u = unionBounds(items)
+  const space = roomAt(spaces, { x: (u.minX + u.maxX) / 2, y: (u.minY + u.maxY) / 2 }) ?? items.map(f => roomAt(spaces, f)).find(Boolean)
+  if (!space) return null
+  const box = spaceBox(space), r = { left: box.minX, top: box.minY, right: box.maxX, bottom: box.maxY }
+  spaceFrames(space).forEach((e, i) => {
+    const d = Math.max(0, slabAt(project, space.wallIds[i], 0, e.length)?.hi ?? 0)
+    if (e.nx > .999 && Math.abs(e.ox - box.minX) < .5) r.left = Math.max(r.left, box.minX + d)
+    if (e.nx < -.999 && Math.abs(e.ox - box.maxX) < .5) r.right = Math.min(r.right, box.maxX - d)
+    if (e.ny > .999 && Math.abs(e.oy - box.minY) < .5) r.top = Math.max(r.top, box.minY + d)
+    if (e.ny < -.999 && Math.abs(e.oy - box.maxY) < .5) r.bottom = Math.min(r.bottom, box.maxY - d)
+  })
+  return r
+}
+/** Moves a set of items the minimum amount so their combined footprint is inside the room. In an apartment
+ *  that is the room they are in; a set too big for it is only kept inside the apartment (callers check `inside`). */
 export function clampGroup(items: Furniture[], project: RoomLike): Furniture[] | null {
-  const u = unionBounds(items), r = interior(project)
+  // A set that already fits stays put, even flush against an unshared stretch of a partly shared wall.
+  if (isApartment(project) && items.every(f => inside(f, project))) return items
+  const u = unionBounds(items), own = roomLimits(items, project)
+  const r = own && u.maxX - u.minX <= own.right - own.left + .001 && u.maxY - u.minY <= own.bottom - own.top + .001 ? own : interior(project)
   if (u.maxX - u.minX > r.right - r.left + .001 || u.maxY - u.minY > r.bottom - r.top + .001) return null
   const dx = u.minX < r.left ? r.left - u.minX : u.maxX > r.right ? r.right - u.maxX : 0
   const dy = u.minY < r.top ? r.top - u.minY : u.maxY > r.bottom ? r.bottom - u.maxY : 0

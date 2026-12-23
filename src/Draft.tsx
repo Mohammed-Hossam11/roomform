@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Undo2, Redo2, Download, Home, MoreHorizontal, Maximize2, Minimize2, MousePointer2, Slash, Spline, RectangleHorizontal, Circle as CircleIcon, Ruler, Hand, DoorOpen, Type, Pencil, Eraser, Scissors, Copy, Trash2, RotateCw, Plus, Minus, ScanLine, ChevronLeft, ChevronRight, Check, SquareDashed, MoveDiagonal, Move, ListChecks, List as ListIcon, PenLine, Shapes as ShapesIcon, SlidersHorizontal } from 'lucide-react'
 import TextEditor from './draft/TextEditor'
-import { roomCandidates } from './draft/convert'
+import { detectRooms, type DetectedRoom } from './apartment/detect'
+import { adoptRoom, measureConnected, roomOfSelection } from './draft/rooms'
 import { constrain, conflictingRule, edgeAngle, type EdgeRef, type Rule } from './draft/cad'
 import { Toast, useDialogs } from './ui'
 import GenerateRoomDialog, { type GenerateRoom } from './draft/GenerateRoom'
@@ -13,11 +14,12 @@ import ExportPanel from './draft/ExportPanel'
 import { parseDraftJson } from './draft/exporter'
 import { addCutout, addWardrobeAt, convertToPoly, groupEntities, joinLines, offsetEntity, presetFor, renameEntity, roundCorner, setLocked, splitEdge, toPoly } from './draft/edit'
 import { dimItems } from './draft/dimsLayout'
-import { areaOf, byId, cmToMm, meas, uid, formatMm, newDoc, PROJECT_TYPES, type Doc, type Point, type ProjectType, type Role, type Text as Annotation, type Unit } from './draft/model'
-import { openingRemain, deleteEntities, duplicateEntities, measurables, mirrorEntity, rotateEntity, setMeasurement, type Measurable, type Result, type Target } from './draft/ops'
+import { byId, cmToMm, meas, uid, formatMm, newDoc, PROJECT_TYPES, type Doc, type Point, type ProjectType, type Role, type Text as Annotation, type Unit } from './draft/model'
+import { openingRemain, deleteEntities, duplicateEntities, measurables, mirrorEntity, rotateEntity, type Measurable, type Result, type Target } from './draft/ops'
 import { loadDocs, loadPrefs, saveDocs, savePrefs, type Prefs } from './draft/store'
 import { MORE_GROUPS, PRIMARY, SHAPES, TOOL_HINT, TOOL_LABEL, type Tool } from './draft/tools'
 import { applyReading, applyWallAngle, derivedWalls } from './draft/survey'
+import { polygonArea } from './draft/geom'
 import type { Poly } from './draft/model'
 import './draft.css'
 
@@ -122,17 +124,19 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
   const ents = selection.map(id => byId(doc, id)).filter(Boolean) as NonNullable<ReturnType<typeof byId>>[]
   const one = ents.length === 1 ? ents[0] : null
   const docNow = useRef(doc); docNow.current = doc
+  const detection = useMemo(() => detectRooms(doc), [doc])
+  const rooms = detection.rooms
 
   /* ---------- measurement sessions (the floating keypad) ---------- */
-  const keyOf = (d: Doc, t: Target) => { const s = JSON.stringify(t); return dimItems(d, 'all', [], unit).find(i => i.target && JSON.stringify(i.target) === s) }
+  const keyOf = (d: Doc, t: Target) => { const s = JSON.stringify(t); return dimItems(d, 'all', [], unit, '', prefs.tolerance).find(i => i.target && JSON.stringify(i.target) === s) }
   function openFor(d: Doc, t: Target, guidedRun: boolean) {
     const m = measurables(d).find(x => x.key === JSON.stringify(t)); if (!m) return
     const it = keyOf(d, t)
     setKpError(null); setPickA(null)
     const exec = (mm: number, u: Unit, unlock?: boolean): Result => {
-      const r = setMeasurement(d, t, mm, { unit: u, unlock })
+      const r = measureConnected(d, t, mm, { unit: u, unlock })
       // A room wall that cannot move on its own may still close by re-estimating several unmeasured walls.
-      if (!r.ok && !unlock && t.kind === 'polyEdge' && byId(d, t.id)?.role === 'room') { const s = applyReading(d, t.id, t.index, mm, u); if (s.ok) return s }
+      if (!r.ok && !unlock && t.kind === 'polyEdge' && byId(d, t.id)?.role === 'room') { const s = applyReading(d, t.id, t.index, mm, u, false, prefs.tolerance); if (s.ok) return s }
       return r
     }
     setSession({
@@ -162,7 +166,15 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
       if (room?.kind !== 'poly') { setSession(null); return setQm(null) }
       if (!next) return openWall(d, qm.roomId, qm.i)
       const to = nextWall(room, qm.i)
-      if (to === null) { setSession(null); setQm(null); return say('Every wall is measured or follows from your readings.') }
+      if (to === null) {
+        // This room is finished: carry on with the next one that still needs readings.
+        for (const other of detectRooms(d).rooms) {
+          // Rectangles and wall-line rooms become outlines only when measured, so look at the detected shape.
+          const shape: Poly = { kind: 'poly', id: other.entity, name: other.name, role: 'room', pts: other.pts, closed: true, me: other.me }
+          if (other.entity !== qm.roomId && nextWall(shape, shape.pts.length - 1) !== null) { say(`${room.name} is done. Now measuring ${other.name}.`); return measureRoom(d, other) }
+        }
+        setSession(null); setQm(null); return say('Every wall is measured or follows from your readings.')
+      }
       return openWall(d, qm.roomId, to)
     }
     const g = session.guided && guided
@@ -193,27 +205,45 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
     if (room?.kind !== 'poly') return setQm(null)
     const n = room.pts.length, a = room.pts[i], b = room.pts[(i + 1) % n], cm = Math.hypot(b.x - a.x, b.y - a.y)
     const status = room.me[i] ? 'confirmed' : derivedWalls(room).has(i) ? 'derived' : 'estimated'
-    const value = `${formatMm(cmToMm(cm), unit)} ${unit}`
+    const mm = room.me[i]?.mm ?? cmToMm(cm), value = `${formatMm(mm, unit)} ${unit}`
+    const name = detectRooms(d).rooms.find(r => r.entity === roomId)?.name ?? room.name
     const keep = (mm: number, u: Unit) => { commit({ ...d, entities: d.entities.map(e => e.id === roomId && e.kind === 'poly' ? { ...e, pendingReadings: { ...e.pendingReadings, [i]: meas(mm, u) } } : e) }, 'Reading kept for review'); setKpError(null) }
     setKpError(null); setPrefill(null); setSelection([]); setToolState('select'); setQm({ roomId, i })
     setSession({
-      title: `${room.name} — Wall ${i + 1} of ${n}`, status, currentMm: cmToMm(cm), guided: true, keep,
+      title: `${name} — Wall ${i + 1} of ${n}`, status, currentMm: mm, guided: true, keep,
       subtitle: status === 'confirmed' ? `Confirmed ${value}` : status === 'derived' ? `${value}, calculated from your other readings` : `Estimated ${value}. Enter the measured length.`,
       focus: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, key: `${roomId}:e${i}`,
-      apply: (mm: number, u: Unit) => applyReading(d, roomId, i, mm, u),
-      unlock: { label: 'Clear the conflicting reading and apply', run: (mm: number, u: Unit) => applyReading(d, roomId, i, mm, u, true) },
+      apply: (mm: number, u: Unit) => applyReading(d, roomId, i, mm, u, false, prefs.tolerance),
+      unlock: { label: 'Clear the conflicting reading and apply', run: (mm: number, u: Unit) => applyReading(d, roomId, i, mm, u, true, prefs.tolerance) },
     })
   }
+  /** Opens Quick Measure on one room, first turning a rectangle or separate wall lines into an editable outline. */
+  function measureRoom(d: Doc, room: DetectedRoom) {
+    const made = adoptRoom(d, room)
+    let next = made.doc
+    if (byId(next, made.id)?.kind === 'rect') { const r = convertToPoly(next, made.id); if (!r.ok) return say(r.message, 'error'); next = r.doc }
+    const poly = byId(next, made.id)
+    if (poly?.kind !== 'poly') return say('Draw a closed room outline first, then tap Quick Measure.', 'error')
+    // `d !== doc` means this same tap already committed one edit: keep both in that one undo step.
+    if (next !== d) d === doc ? commit(next) : replace(next)
+    if (made.dropped) say(`${made.dropped} pinned measurement${made.dropped > 1 ? 's' : ''} on the old wall lines ${made.dropped > 1 ? 'were' : 'was'} removed. Undo restores.`)
+    openWall(next, poly.id, nextWall(poly, poly.pts.length - 1) ?? 0)
+  }
   function quickMeasure() {
-    const rooms = roomCandidates(doc)
-    const room = rooms.find(r => selection.includes(r.id)) ?? [...rooms].sort((a, b) => (areaOf(b) ?? 0) - (areaOf(a) ?? 0))[0]
+    const room = roomOfSelection(rooms, selection) ?? [...rooms].sort((a, b) => polygonArea(b.pts) - polygonArea(a.pts))[0]
     setMenu(false); setGuided(null)
     if (!room) return say('Draw a closed room outline first, then tap Quick Measure.', 'error')
-    let d = doc
-    if (room.kind === 'rect') { const r = convertToPoly(doc, room.id); if (!r.ok) return say(r.message, 'error'); d = r.doc; commit(d) }
-    const poly = byId(d, room.id)
-    if (poly?.kind !== 'poly') return
-    openWall(d, poly.id, nextWall(poly, poly.pts.length - 1) ?? 0)
+    measureRoom(doc, room)
+  }
+  async function renameRoom(room: DetectedRoom) {
+    const value = await dialogs.prompt({ title: 'Rename room', label: 'Room name', initial: room.name })
+    if (!value?.trim()) return
+    const made = adoptRoom(docNow.current, room)
+    const next = renameEntity(made.doc, made.id, value.trim().slice(0, 40))
+    // Mark it as a room, so a name such as "Dining table area" can never turn it into furniture.
+    commit({ ...next, entities: next.entities.map(e => e.id === made.id ? { ...e, role: 'room' as const } : e) })
+    setSelection([made.id])
+    if (made.dropped) say('Pinned measurements on the old wall lines were removed. Undo restores them.')
   }
   const qmRoom = qm ? byId(doc, qm.roomId) : null
   const qmPoly = qmRoom?.kind === 'poly' ? qmRoom : null
@@ -224,7 +254,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
     if (!qm) return
     const value = await dialogs.prompt({ title: `Angle of wall ${qm.i + 1}`, label: 'Degrees clockwise from the horizontal', initial: qmEdge.toFixed(1), validate: v => v.trim() && Math.abs(Number(v)) <= 360 ? null : 'Enter an angle from -360 to 360.' })
     if (value === null) return
-    const r = applyWallAngle(doc, qm.roomId, qm.i, Number(value))
+    const r = applyWallAngle(doc, qm.roomId, qm.i, Number(value), prefs.tolerance)
     if (!r.ok) return say(r.message, 'error')
     commit(r.doc, 'Wall angle set'); openWall(r.doc, qm.roomId, qm.i)
   }
@@ -283,7 +313,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
     const v = await dialogs.prompt({ title: 'Rotate', label: 'Angle in degrees (clockwise)', initial: '45', validate: s => Number.isFinite(Number(s)) && Number(s) !== 0 ? null : 'Enter an angle, e.g. 30 or -15.' })
     if (v && one) run(rotateEntity(doc, one.id, Number(v)))
   }
-  async function renameSel() { if (!one) return; if (one.kind==='text') { setAnnotation(one); return } const v = await dialogs.prompt({ title: 'Rename', label: 'Name', initial: one.name }); if (v?.trim()) commit(renameEntity(doc, one.id, v.trim().slice(0, 40))) }
+  async function renameSel() { if (!one) return; const room = rooms.find(r => r.entity === one.id); if (room) return renameRoom(room); if (one.kind==='text') { setAnnotation(one); return } const v = await dialogs.prompt({ title: 'Rename', label: 'Name', initial: one.name }); if (v?.trim()) commit(renameEntity(doc, one.id, v.trim().slice(0, 40))) }
   const keys = useRef({ undo, redo, dup, removeSel }); keys.current = { undo, redo, dup, removeSel }
   useEffect(() => {
     const kd = (e: KeyboardEvent) => {
@@ -328,7 +358,9 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
     window.addEventListener('keydown', esc, true); return () => window.removeEventListener('keydown', esc, true)
   }, [flyout, smartOptions])
   const wardrobe = ents.find(e => e.kind === 'wardrobe') ?? doc.entities.find(e => e.kind === 'wardrobe')
-  const hasRoom = roomCandidates(doc).length>0
+  const hasRoom = rooms.length > 0
+  // Also enabled when something is wrong, so the dialog can say what.
+  const canGenerate = hasRoom || detection.issues.some(i => i.blocking)
   const highlight = session?.key || (qm ? `${qm.roomId}:e${qm.i}` : null) || (guided && guided.keys[guided.i] ? keyOf(doc, JSON.parse(guided.keys[guided.i]) as Target)?.key ?? null : null)
 
   const inMore = MORE_GROUPS.some(([, list]) => list.includes(tool))
@@ -345,7 +377,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
       <button type="button" className="rf-icon" aria-label="Redo" disabled={!future.length} onClick={redo}><Redo2 /></button>
       <div className="rf-seg hide-s" role="radiogroup" aria-label="Units">{(['mm', 'cm', 'm'] as Unit[]).map(u => <button type="button" role="radio" aria-checked={u === unit} className={u === unit ? 'on' : ''} key={u} onClick={() => setPrefs({ ...prefs, unit: u })}>{u}</button>)}</div>
       <button type="button" className="rf-btn hide-s" onClick={() => setPanel('export')}><Download /> Export</button>
-      <button type="button" className="rf-btn accent" aria-label="Generate 3D" disabled={!hasRoom} title={hasRoom ? '' : 'Mark a closed shape as Room first'} onClick={startCreate}><Home /><span>Generate 3D</span></button>
+      <button type="button" className="rf-btn accent" aria-label="Generate 3D" disabled={!canGenerate} title={canGenerate ? '' : 'Mark a closed shape as Room first'} onClick={startCreate}><Home /><span>Generate 3D</span></button>
       <div className="rf-menu-wrap">
         <button type="button" className="rf-icon" aria-label="More" aria-expanded={menu} onClick={() => setMenu(m => !m)}><MoreHorizontal /></button>
         {menu && <div className="rf-menu" role="menu" onClick={() => setMenu(false)}>
@@ -379,7 +411,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
       </select><button type="button" aria-pressed={prefs.grid} aria-label="Show grid" onClick={() => setPrefs({ ...prefs, grid: !prefs.grid })}>Grid</button>
       <button type="button" aria-pressed={prefs.snapEnabled !== false} aria-label="Enable snapping" onClick={() => setPrefs({ ...prefs, snapEnabled: prefs.snapEnabled === false })}>Snap</button></div>
       <Canvas ref={api} doc={doc} selection={selection} tool={tool} prefs={prefs} unit={unit} multi={multi} handles={resizeMode}
-        highlight={highlight} editingKey={session?.key || null} polyOpen={polyOpen}
+        highlight={highlight} editingKey={session?.key || null} polyOpen={polyOpen} activeRoom={qm?.roomId} onRenameRoom={r => void renameRoom(r)}
         onSelect={setSelection} onCommit={commit} onLive={() => undefined} onEdit={t => setTimeout(() => { const d = docNow.current; if (qm && t.kind === 'polyEdge' && t.id === qm.roomId) openWall(d, t.id, t.index); else { setQm(null); openFor(d, t, false) } }, 30)} onNotice={(m, tone) => say(m, tone ?? 'error')} onTool={setTool}
         dimType={dimType} onAngle={async id => {
           const item=doc.angles?.find(a=>a.id===id);if(!item)return
@@ -405,10 +437,11 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
         </div>}
       </div>}
 
-      {hasRoom && !qm && !guided && !session && !selection.length && (tool === 'select' || tool === 'smart') && <button type="button" className="rf-apply rf-quick" onClick={quickMeasure}><Ruler /> Quick Measure</button>}
+      {hasRoom && !qm && !guided && !session && (!selection.length || roomOfSelection(rooms, selection)) && (tool === 'select' || tool === 'smart') && <button type="button" className="rf-apply rf-quick" onClick={quickMeasure}><Ruler /> Quick Measure</button>}
 
       {qm && qmPoly && <div className="rf-guided rf-survey" role="region" aria-label="Quick Measure">
-        <div><small>Quick Measure · {qmDone} of {qmPoly.pts.length} walls known</small></div>
+        <div><small>Quick Measure · {rooms.find(r => r.entity === qm.roomId)?.name ?? qmPoly.name} · {qmDone} of {qmPoly.pts.length} walls known</small></div>
+        {rooms.length > 1 && <select className="rf-select" aria-label="Measured room" value={qm.roomId} onChange={e => { const room = rooms.find(r => r.entity === e.target.value); if (room) measureRoom(doc, room) }}>{rooms.map(r => <option key={r.entity} value={r.entity}>{r.name}</option>)}</select>}
         <div className="rf-walls">{qmPoly.pts.map((_, i) => { const state = qmPoly.me[i] ? 'confirmed' : qmDerived!.has(i) ? 'derived' : 'estimated'; return <button type="button" key={i} className={`${state} ${i === qm.i ? 'on' : ''}`} aria-current={i === qm.i} aria-label={`Wall ${i + 1}, ${state}`} onClick={() => openWall(doc, qm.roomId, i)}>{i + 1}</button> })}</div>
         <div className="rf-row">
           <button type="button" className="rf-soft" onClick={() => openWall(doc, qm.roomId, (qm.i + qmPoly.pts.length - 1) % qmPoly.pts.length)}><ChevronLeft /> Previous</button>
@@ -476,7 +509,7 @@ export default function Draft({ onBack, onCreate }: { onBack: () => void; onCrea
     </div>
 
     {annotation && <TextEditor initial={annotation} onClose={() => setAnnotation(null)} onSave={t => { commit({...doc, updated:Date.now(), entities:byId(doc,t.id)?doc.entities.map(e => e.id===t.id?t:e):[...doc.entities,t]});setSelection([t.id]);setTool('select');setAnnotation(null) }} />}
-    {creating && <GenerateRoomDialog doc={doc} selectedId={one?.id} onClose={() => setCreating(false)} onAdjust={next => commit(next, 'Applied reviewed closure correction')} onGenerate={onCreate} />}
+    {creating && <GenerateRoomDialog doc={doc} selectedId={roomOfSelection(rooms, selection)?.entity} tolerance={prefs.tolerance} onClose={() => setCreating(false)} onAdjust={next => commit(next, 'Applied reviewed closure correction')} onGenerate={onCreate} />}
     {notice && <Toast message={notice.text} tone={notice.tone === 'error' ? 'error' : 'info'} onClose={() => setNotice(null)} />}
     {dialogs.element}
   </div>

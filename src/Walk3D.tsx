@@ -1,12 +1,15 @@
 import { useFrame, useThree } from '@react-three/fiber'
-import { useEffect, useRef } from 'react'
+import { Maximize2, Minimize2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import type { Furniture, WallName } from './model'
 import type { Boundary } from './roomBoundary'
+import type { Space } from './apartment/types'
+import { interiorPoint } from './apartment/walls'
 import { pointInPolygon } from './draft/geom'
-import { isArtKind, isCeilingKind } from './fixtures'
-import { walk, type Solid } from './walk'
+import { freePoint, furnitureSolids, walk, type Outline, type Solid } from './walk'
 import type { CameraView } from './Room3D'
+import './walk.css'
 
 /** Camera presets, first-person walking and the touch joystick. */
 type Orbit={target:THREE.Vector3;update:()=>void;minDistance:number;maxDistance:number;maxPolarAngle:number;minPolarAngle:number;addEventListener:(t:'change',f:()=>void)=>void;removeEventListener:(t:'change',f:()=>void)=>void}
@@ -26,50 +29,34 @@ function fitDistance(base:THREE.PerspectiveCamera,aspect:number,fov:number,up:TH
 }
 /** Frames the room for each camera preset, keeps the user's angle when the
  *  room is resized, and keeps the camera out of the floor and walls. */
-type Blocker={x:number;z:number;hw:number;hd:number;cos:number;sin:number}
-/** Footprints of furniture tall enough to bump into at eye level (wardrobes, shelving towers), in metres. */
-export function blockersOf(furniture:Furniture[],W:number,D:number):Blocker[]{
-  return furniture.filter(f=>f.mount!=='wall'&&!isCeilingKind(f.kind)&&!isArtKind(f.kind)&&f.kind!=='rug'&&(f.kind==='part'?(f.lift??0):0)<EYE&&(f.kind==='part'?(f.lift??0)/100:0)+f.height/100>1.3)
-    .map(f=>{const r=f.rotation*Math.PI/180;return {x:(f.x-W/2)/100,z:(f.y-D/2)/100,hw:f.width/200,hd:f.depth/200,cos:Math.cos(r),sin:Math.sin(r)}})
-}
+/** Furniture the walker bumps into, in plan cm. It is resolved in the same collision pass as the walls. */
+export function blockersOf(furniture:Furniture[],..._size:number[]):Solid[]{return furnitureSolids(furniture)}
 type Stick={x:number;y:number}
 export const WALK_SPEEDS={slow:.8,normal:1.4,fast:2.4}
-export function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[],boundary,walls,stick,speed}:{view:CameraView;w:number;d:number;h:number;resetKey:number;front?:WallName;roomId?:string;blockers?:Blocker[];boundary?:Boundary;walls:Solid[];stick:{current:Stick};speed:number}) {
+export function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers=[],boundary,walls,stick,speed,spaces,focusSpace}:{view:CameraView;w:number;d:number;h:number;resetKey:number;front?:WallName;roomId?:string;blockers?:Solid[];boundary?:Boundary;walls:Solid[];stick:{current:Stick};speed:number;spaces?:Space[];focusSpace?:string}) {
   const {camera,controls,size,gl}=useThree()
-  const last=useRef<{view:CameraView;resetKey:number;fit:number;roomId:string}|null>(null)
+  const last=useRef<{view:CameraView;resetKey:number;fit:number;roomId:string;focus?:string}|null>(null)
   const reach=2.5 // how far past the walls an open doorway lets you go (m)
-  const wallRef=useRef(walls); wallRef.current=walls
+  // `walls` may already hold the furniture; if not, `blockers` joins the same collision pass.
+  const solidRef=useRef<Solid[]>([]); solidRef.current=walls.some(s=>'pts' in s&&s.furniture)?walls:[...walls,...blockers]
   const held=useRef(new Set<string>()), stepRef=useRef<(forward:number,side:number)=>void>(()=>{})
-  const blockRef=useRef(blockers); blockRef.current=blockers
   const lastEye=useRef<THREE.Vector3|null>(null)
-  const validEye=(x:number,z:number)=>{
-    if(!boundary)return true
-    const p={x:(x+w/2)*100,y:(z+d/2)*100}
-    return pointInPolygon(p,boundary.vertices)&&!(boundary.holes??[]).some(hole=>pointInPolygon(p,hole))
-  }
+  const cm=(x:number,z:number)=>({x:(x+w/2)*100,y:(z+d/2)*100})
+  // The rooms the eye can be placed in (plan cm): apartment spaces, a drawn outline, or the rectangle.
+  const rooms:(Outline&{id?:string})[]=spaces?.length?spaces:[{pts:boundary?.vertices??[{x:0,y:0},{x:w*100,y:0},{x:w*100,y:d*100},{x:0,y:d*100}],holes:boundary?.holes}]
+  const roomsRef=useRef(rooms); roomsRef.current=rooms
+  const focusRef=useRef(focusSpace); focusRef.current=focusSpace
+  const focused=()=>roomsRef.current.find(r=>r.id!==undefined&&r.id===focusRef.current)??roomsRef.current[0]
+  // Only the eye-level view follows the selected room; the other views keep the user's pan.
+  const focusKey=view==='inside'?focusSpace:undefined
   const clampEye=(p:THREE.Vector3)=>{
     p.y=EYE
     const from=lastEye.current
-    if(!from&&!validEye(p.x,p.z)&&boundary){
-      // Placing the eye in the room for the first time: use a point inside the outline.
-      const triangles=THREE.ShapeUtils.triangulateShape(boundary.vertices.map(q=>new THREE.Vector2(q.x,q.y)),[])
-      for(const t of triangles){
-        const x=t.reduce((s,i)=>s+boundary.vertices[i].x/300,0)-w/2,z=t.reduce((s,i)=>s+boundary.vertices[i].y/300,0)-d/2
-        if(validEye(x,z)){p.set(x,EYE,z);break}
-      }
-    }
-    // Walls block the way; open doorways are gaps.
-    const cm=(x:number,z:number)=>({x:(x+w/2)*100,y:(z+d/2)*100})
-    const at=walk(from?cm(from.x,from.z):cm(p.x,p.z),cm(p.x,p.z),wallRef.current)
+    // A first placement or teleport goes to the nearest free spot; walking is blocked by walls and furniture.
+    let at=cm(p.x,p.z)
+    if(from)at=walk(cm(from.x,from.z),at,solidRef.current)
+    else at=freePoint(roomsRef.current.find(r=>pointInPolygon(at,r.pts))??focused(),solidRef.current,at)
     p.x=at.x/100-w/2; p.z=at.y/100-d/2
-    // Never stand inside a wardrobe or shelving tower: slide out along the shortest side.
-    for(const b of blockRef.current){
-      const dx=p.x-b.x,dz=p.z-b.z, lx=dx*b.cos+dz*b.sin, lz=-dx*b.sin+dz*b.cos, ex=b.hw+.14, ez=b.hd+.14
-      if(Math.abs(lx)>=ex||Math.abs(lz)>=ez)continue
-      const px=ex-Math.abs(lx), pz=ez-Math.abs(lz)
-      const nx=px<pz?Math.sign(lx||1)*ex:lx, nz=px<pz?lz:Math.sign(lz||1)*ez
-      p.x=b.x+nx*b.cos-nz*b.sin; p.z=b.z+nx*b.sin+nz*b.cos
-    }
     p.x=Math.max(-w/2-reach,Math.min(w/2+reach,p.x)); p.z=Math.max(-d/2-reach,Math.min(d/2+reach,p.z))
     lastEye.current=p.clone()
   }
@@ -78,21 +65,31 @@ export function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers
     if(!orbit||!size.width||!size.height)return
     const cam=camera as THREE.PerspectiveCamera, aspect=size.width/size.height
     const prev=last.current
-    const fresh=!prev||prev.view!==view||prev.resetKey!==resetKey||prev.roomId!==roomId
+    // Picking another room moves the walker there, unless they are already standing in it (they tapped its floor).
+    const elsewhere=prev?.focus!==focusKey&&!pointInPolygon(cm(cam.position.x,cam.position.z),focused().pts)
+    const fresh=!prev||prev.view!==view||prev.resetKey!==resetKey||prev.roomId!==roomId||view==='inside'&&elsewhere
     let fit=0
     if(view==='inside'){
       // Look-around camera: the orbit target sits 5 cm in front of the eye, so dragging turns the head.
       cam.fov=FOV.inside; cam.up.set(0,1,0); cam.near=.02
       orbit.minDistance=LOOK; orbit.maxDistance=LOOK; orbit.minPolarAngle=Math.PI*.3; orbit.maxPolarAngle=Math.PI*.74
-      const look=fresh?new THREE.Vector3(-w*.2,1.25,-d*.2):orbit.target.clone()
-      if(fresh){cam.position.set(w/2-Math.min(.6,w*.15),EYE,d/2-Math.min(.6,d*.15));lastEye.current=null} // standing near the front-right corner
+      let look=fresh?new THREE.Vector3(-w*.2,1.25,-d*.2):orbit.target.clone()
+      if(fresh){
+        lastEye.current=null
+        if(spaces?.length){
+          // Stand in the middle of the focused room, facing its farthest corner.
+          const room=focused(), at=freePoint(room,solidRef.current,interiorPoint(room.pts))
+          const far=room.pts.reduce((a,b)=>Math.hypot(b.x-at.x,b.y-at.y)>Math.hypot(a.x-at.x,a.y-at.y)?b:a)
+          cam.position.set(at.x/100-w/2,EYE,at.y/100-d/2); look=new THREE.Vector3(far.x/100-w/2,1.25,far.y/100-d/2)
+        } else cam.position.set(w/2-Math.min(.6,w*.15),EYE,d/2-Math.min(.6,d*.15)) // near the front-right corner
+      }
       clampEye(cam.position)
       const fwd=look.sub(cam.position).normalize()
       orbit.target.copy(cam.position).addScaledVector(fwd,LOOK)
     } else {
-      const top=view==='top'
+      const top=view==='top', tall=Math.max(h,...(spaces??[]).map(s=>s.ceiling/100))
       const full:THREE.Vector3[]=[], low:THREE.Vector3[]=[]
-      for(const x of [-w/2,w/2])for(const z of [-d/2,d/2]){full.push(new THREE.Vector3(x,0,z),new THREE.Vector3(x,h,z));low.push(new THREE.Vector3(x,0,z),new THREE.Vector3(x,Math.min(h,1.1),z))}
+      for(const x of [-w/2,w/2])for(const z of [-d/2,d/2]){full.push(new THREE.Vector3(x,0,z),new THREE.Vector3(x,tall,z));low.push(new THREE.Vector3(x,0,z),new THREE.Vector3(x,Math.min(tall,1.1),z))}
       const up=top?new THREE.Vector3(0,0,-1):new THREE.Vector3(0,1,0)
       const ext=view==='exterior'
       const nrm={top:[0,-1],bottom:[0,1],left:[-1,0],right:[1,0]}[front] as [number,number]
@@ -116,8 +113,8 @@ export function CameraRig({view,w,d,h,resetKey,front='bottom',roomId='',blockers
       orbit.target.copy(target)
     }
     cam.aspect=aspect; cam.updateProjectionMatrix(); cam.lookAt(orbit.target); orbit.update()
-    last.current={view,resetKey,fit,roomId}
-  },[camera,controls,view,resetKey,w,d,h,size.width,size.height,roomId,front])
+    last.current={view,resetKey,fit,roomId,focus:focusKey}
+  },[camera,controls,view,resetKey,w,d,h,size.width,size.height,roomId,front,focusKey])
   // Keep the camera above the floor; in the eye-level view keep it inside the walls at 160 cm.
   useEffect(()=>{
     const orbit=controls as unknown as Orbit|null
@@ -208,4 +205,29 @@ export function WalkStick({stick}:{stick:{current:{x:number;y:number}}}) {
   const end=(e:React.PointerEvent<HTMLDivElement>)=>{if(id.current!==e.pointerId)return;id.current=null;set(0,0)}
   useEffect(()=>()=>{stick.current={x:0,y:0}},[stick])
   return <div className="walk-stick" role="application" aria-label="Walk joystick" onPointerDown={e=>{id.current=e.pointerId;try{e.currentTarget.setPointerCapture(e.pointerId)}catch{/* synthetic pointer */};move(e)}} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}><span ref={knob}/></div>
+}
+/** iPad Safari and iPhone use the CSS fallback: element fullscreen there is missing or fights touch gestures. */
+const apple=()=>/iPad|iPhone|iPod/.test(navigator.userAgent)||navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1
+/** Lets the 3D stage fill the screen. Render it inside `.view-controls` within `.three-stage`. */
+export function ImmersiveButton() {
+  const ref=useRef<HTMLButtonElement>(null), [on,setOn]=useState(false)
+  useEffect(()=>{
+    if(!on)return
+    const stage=ref.current?.closest<HTMLElement>('.three-stage'); if(!stage)return
+    const root=document.documentElement
+    stage.dataset.immersive=''; root.dataset.walkImmersive=''
+    let native=false, done=false
+    const leave=()=>{ if(document.fullscreenElement===stage)void document.exitFullscreen().catch(()=>{}) }
+    // Without a granted request the fixed-position styles in walk.css do the job.
+    if(!apple()&&stage.requestFullscreen)stage.requestFullscreen().then(()=>{native=true;if(done)leave()}).catch(()=>{})
+    // The browser's own Escape leaves fullscreen without a keydown.
+    const change=()=>{ if(native&&document.fullscreenElement!==stage)setOn(false) }
+    const key=(e:KeyboardEvent)=>{ if(e.key==='Escape'&&!document.querySelector('.modal-backdrop'))setOn(false) }
+    document.addEventListener('fullscreenchange',change); window.addEventListener('keydown',key)
+    return()=>{
+      done=true; delete stage.dataset.immersive; delete root.dataset.walkImmersive
+      document.removeEventListener('fullscreenchange',change); window.removeEventListener('keydown',key); leave()
+    }
+  },[on])
+  return <button ref={ref} type="button" className="immersive-button" aria-pressed={on} onClick={()=>setOn(v=>!v)}>{on?<Minimize2 size={14}/>:<Maximize2 size={14}/>} {on?'Exit full screen':'Full screen'}</button>
 }

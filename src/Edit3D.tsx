@@ -14,7 +14,8 @@ import { useEffect, useMemo, useRef, type MutableRefObject } from 'react'
 import * as THREE from 'three'
 import type { Furniture, Project, WallName } from './model'
 import { isArtKind, isCeilingKind } from './fixtures'
-import { isCircular, topOf } from './geometry'
+import { ceilingAt, isCircular, topOf } from './geometry'
+import { isApartment } from './apartment/walls'
 import { groupOf, unionBounds } from './sofa'
 import { moveTo, resizeStart, resizeTo, type ResizeStart } from './dragMove'
 
@@ -60,8 +61,10 @@ export function EditorBridge({ edit, project, furniture, apiRef }: { edit: Edit3
     tools.ray.setFromCamera(tools.ndc, camera)
     tools.plane.constant = -y
     if (!tools.ray.ray.intersectPlane(tools.plane, tools.hit)) return null
-    if (tools.hit.distanceTo(camera.position) > 30) return null // grazing ray at the horizon: ignore instead of flinging the item
     const { room } = latest.current.project
+    // A grazing ray at the horizon: ignore instead of flinging the item. Big apartments are viewed from further away.
+    const reach = isApartment(latest.current.project) ? Math.max(30, Math.max(room.width, room.depth) / 25) : 30
+    if (tools.hit.distanceTo(camera.position) > reach) return null
     return { x: tools.hit.x * 100 + room.width / 2, y: tools.hit.z * 100 + room.depth / 2 }
   }
   const stop = useRef<() => void>(() => {})
@@ -121,10 +124,11 @@ export function Selection3D({ edit, project, furniture, ceilingM, apiRef }: { ed
   const members = groupOf(sel, furniture)
   const supportOf = (f: Furniture) => topOf(furniture.find(o => o.id === f.supportId) ?? { height: 0 } as Furniture)
   const W = project.room.width, D = project.room.depth
+  const ceilingOf = (f: Furniture) => isApartment(project) ? ceilingAt(f, project) / 100 : ceilingM
   const at = (f: Furniture) => [m(f.x - W / 2), 0, m(f.y - D / 2)] as [number, number, number]
   const box = (f: Furniture, color: string) => {
     const circ = isCircular(f)
-    const y = baseY(f, supportOf(f), ceilingM)
+    const y = baseY(f, supportOf(f), ceilingOf(f))
     return <group key={f.id} position={at(f)} rotation={[0, -f.rotation * Math.PI / 180, 0]}>
       <Outline w={m(f.width)} h={Math.max(.02, circ ? .02 : m(f.height))} d={m(f.depth)} y={y} color={color} />
     </group>
@@ -135,12 +139,12 @@ export function Selection3D({ edit, project, furniture, ceilingM, apiRef }: { ed
   return <group>
     {!whole && <group ref={pulse}>{box(sel, LINE)}</group>}
     {members.length > 1 && (() => {
-      const u = unionBounds(members), top = Math.max(...members.map(f => baseY(f, supportOf(f), ceilingM) + m(f.height)))
+      const u = unionBounds(members), top = Math.max(...members.map(f => baseY(f, supportOf(f), ceilingOf(f)) + m(f.height)))
       return <group position={[m((u.minX + u.maxX) / 2 - W / 2), 0, m((u.minY + u.maxY) / 2 - D / 2)]}><Outline w={m(u.maxX - u.minX)} h={top} d={m(u.maxY - u.minY)} y={0} color={whole ? LINE : GROUP_LINE} /></group>
     })()}
     {resizable && <group position={at(sel)} rotation={[0, -sel.rotation * Math.PI / 180, 0]}>
       {([[-1, -1], [1, -1], [-1, 1], [1, 1]] as const).map(([sx, sy]) =>
-        <mesh key={`${sx}${sy}`} position={[sx * m(sel.width) / 2, baseY(sel, supportOf(sel), ceilingM) + .04, sy * m(sel.depth) / 2]} renderOrder={30}
+        <mesh key={`${sx}${sy}`} position={[sx * m(sel.width) / 2, baseY(sel, supportOf(sel), ceilingOf(sel)) + .04, sy * m(sel.depth) / 2]} renderOrder={30}
           onPointerDown={e => { e.stopPropagation(); apiRef.current?.beginResize(e, sel, sx, sy) }}>
           <sphereGeometry args={[r, 16, 12]} /><meshBasicMaterial color="#ffffff" depthTest={false} />
           <mesh scale={.62}><sphereGeometry args={[r, 12, 10]} /><meshBasicMaterial color={LINE} depthTest={false} /></mesh>

@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { areaOf, formatMm, PROJECT_TYPES, perimeterOf, type Doc, type ProjectType, type Unit } from './model'
 import { cutoutIssues, netArea, roomSummaries } from './ops'
 import type { DimMode, InputMode, Prefs } from './store'
+import { TOLERANCES } from './rooms'
 
 export function Sheet({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   return <div className={`rf-panel ${wide ? 'wide' : ''}`} role="dialog" aria-label={title}>
@@ -22,6 +23,8 @@ export function Settings({ prefs, set, doc, setType, onClose }: { prefs: Prefs; 
     <h4>Dimensions shown</h4><Seg<DimMode> label="Dimension display" value={prefs.dimMode} options={[['hidden', 'Clean'], ['minimal', 'Essential'], ['selected', 'Selected'], ['all', 'All']]} onChange={dimMode => set({ ...prefs, dimMode })} />
     <h4>Input</h4><Seg<InputMode> label="Input mode" value={prefs.inputMode} options={[['auto', 'Automatic'], ['pencil', 'Pencil only'], ['touch', 'Touch'], ['mouse', 'Mouse']]} onChange={inputMode => set({ ...prefs, inputMode })} />
     <p className="rf-note">Automatic: once the Pencil touches the screen, fingers only pan and zoom. Switch to Touch to draw with a finger.</p>
+    <h4>Measurement tolerance</h4><Seg label="Measurement tolerance" value={String(prefs.tolerance)} options={TOLERANCES.map(t => [String(t), `${t} cm`])} onChange={v => set({ ...prefs, tolerance: Number(v) })} />
+    <p className="rf-note">How far a measured wall may differ from the drawing before it counts as a conflict. Your readings are never changed.</p>
     <h4>Grid</h4>
     <Toggle label="Show grid" on={prefs.grid} onChange={grid => set({ ...prefs, grid })} />
     <Toggle label="Major grid lines" on={prefs.majorGrid} onChange={majorGrid => set({ ...prefs, majorGrid })} />

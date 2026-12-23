@@ -12,7 +12,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'rea
 import * as THREE from 'three'
 import type { Furniture, Project } from './model'
 import { isMirrorKind } from './model'
-import { isEligibleSupport, topOf } from './geometry'
+import { ceilingAt, isEligibleSupport, topOf } from './geometry'
+import { pointInPolygon } from './draft/geom'
+import { isApartment } from './apartment/walls'
+import { wallsOf } from './apartment/rooms'
 import { isComplexKind, placeClass, resolvePlacement, type Hit, type Resolved } from './placement'
 
 export type PlacementSession = { proto: Furniture; tap: boolean; presetId?: string }
@@ -67,8 +70,29 @@ export default function Placement3D({ placement, project, furniture, ceilingM, r
       cands.push({ t, surface, supportId, x: px * 100 + pj.room.width / 2, y: pz * 100 + pj.room.depth / 2, h: py * 100 })
     }
     if (d.y < -1e-6) { const t = -o.y / d.y; if (t > 0) mk(t, 'floor') }
-    if (d.y > 1e-6) { const t = (hm - o.y) / d.y; if (t > 0) { const px = o.x + d.x * t, pz = o.z + d.z * t; if (Math.abs(px) <= wm / 2 + .05 && Math.abs(pz) <= dm / 2 + .05) mk(t, 'ceiling') } }
-    for (const [axis, half, other] of [['x', wm / 2, dm / 2], ['z', dm / 2, wm / 2]] as const) {
+    const apartment = isApartment(pj)
+    if (apartment) {
+      const rooms = pj.room.spaces!, ox = o.x * 100 + pj.room.width / 2, oy = o.z * 100 + pj.room.depth / 2
+      // Ceilings, each at its own height, seen from below.
+      if (d.y > 1e-6) for (const s of rooms) {
+        const t = (s.ceiling / 100 - o.y) / d.y; if (t <= 0) continue
+        if (pointInPolygon({ x: ox + d.x * t * 100, y: oy + d.z * t * 100 }, s.pts)) mk(t, 'ceiling')
+      }
+      // Room-side wall faces that look towards the viewer.
+      for (const w of wallsOf(pj)) {
+        const length = Math.hypot(w.b.x - w.a.x, w.b.y - w.a.y) || 1, ux = (w.b.x - w.a.x) / length, uy = (w.b.y - w.a.y) / length
+        for (const [offset, side] of w.spaces.length > 1 ? [[w.lo, -1], [w.hi, 1]] : [[w.lo, -1]]) {
+          const nx = w.n.x * side, ny = w.n.y * side, facing = d.x * nx + d.z * ny
+          if (facing > -1e-6) continue
+          const t = ((w.a.x + w.n.x * offset - ox) * nx + (w.a.y + w.n.y * offset - oy) * ny) / 100 / facing; if (t <= 0) continue
+          const px = ox + d.x * t * 100, py = oy + d.z * t * 100, along = (px - w.a.x) * ux + (py - w.a.y) * uy, up = (o.y + d.y * t) * 100
+          // Nudged into the room, so the room behind the face is unambiguous.
+          if (along >= 0 && along <= length && up >= 0 && up <= w.height) cands.push({ t, surface: 'wall', x: px + nx, y: py + ny, h: up })
+        }
+      }
+    }
+    if (!apartment && d.y > 1e-6) { const t = (hm - o.y) / d.y; if (t > 0) { const px = o.x + d.x * t, pz = o.z + d.z * t; if (Math.abs(px) <= wm / 2 + .05 && Math.abs(pz) <= dm / 2 + .05) mk(t, 'ceiling') } }
+    if (!apartment) for (const [axis, half, other] of [['x', wm / 2, dm / 2], ['z', dm / 2, wm / 2]] as const) {
       const dv = axis === 'x' ? d.x : d.z, ov = axis === 'x' ? o.x : o.z
       if (Math.abs(dv) < 1e-6) continue
       for (const s of [-1, 1]) {
@@ -79,7 +103,7 @@ export default function Placement3D({ placement, project, furniture, ceilingM, r
     }
     if (c === 'tabletop' && d.y < -1e-6) {
       for (const f of all) {
-        if (!isEligibleSupport(pr, f) || topOf(f) <= 0 || topOf(f) + pr.height > pj.room.ceiling) continue
+        if (!isEligibleSupport(pr, f) || topOf(f) <= 0 || topOf(f) + pr.height > ceilingAt(f, pj)) continue
         const y = m(topOf(f)), t = (y - o.y) / d.y; if (t <= 0) continue
         const px = (o.x + d.x * t) * 100 + pj.room.width / 2, py = (o.z + d.z * t) * 100 + pj.room.depth / 2
         const a = -f.rotation * Math.PI / 180, dx = px - f.x, dy = py - f.y, lx = dx * Math.cos(a) - dy * Math.sin(a), ly = dx * Math.sin(a) + dy * Math.cos(a)
@@ -94,6 +118,8 @@ export default function Placement3D({ placement, project, furniture, ceilingM, r
     else if (c === 'wall') hit = nearest(h => h.surface === 'wall') ?? nearest(h => h.surface === 'floor') ?? floorOrWall
     else if (c === 'ceiling') hit = nearest(h => h.surface === 'ceiling') ?? nearest(h => h.surface === 'floor') ?? floorOrWall
     else hit = nearest(h => h.surface === 'floor' || h.surface === 'wall') ?? floorOrWall
+    // Looking into an apartment from above, floor items go to the floor behind a wall, not onto the wall.
+    if (apartment && (c === 'floor' || c === 'tabletop') && o.y > hm && hit?.surface === 'wall') hit = nearest(h => h.surface === 'floor') ?? hit
     if (!hit) return null
     // A floor item aimed at a wall or the ceiling stands on the floor right at that spot.
     return c === 'floor' || c === 'tabletop' ? { ...hit, h: hit.surface === 'top' ? hit.h : 0, surface: hit.surface === 'top' ? 'top' : 'floor' } : hit
@@ -107,14 +133,16 @@ export default function Placement3D({ placement, project, furniture, ceilingM, r
     const g = wrap.current; if (!g) return
     const it = res.item
     g.visible = true
-    g.position.set(m(it.x - pj.room.width / 2), m(res.cls === 'ceiling' ? 0 : res.base), m(it.y - pj.room.depth / 2))
+    // The ghost hangs from the highest ceiling; lower it to the ceiling of the room it is in.
+    const local = ceilingAt(it, pj), drop = res.cls === 'ceiling' ? m(local - pj.room.ceiling) : 0
+    g.position.set(m(it.x - pj.room.width / 2), res.cls === 'ceiling' ? drop : m(res.base), m(it.y - pj.room.depth / 2))
     g.rotation.y = -it.rotation * Math.PI / 180
     setValid(res.valid)
     const r = rect.current, gd = guide.current
-    if (r) { r.visible = res.cls !== 'wall'; r.scale.set(m(it.width), m(it.depth), 1); r.position.y = res.cls === 'ceiling' ? .006 : .004; if (res.cls === 'ceiling') r.position.y = .006 - 0 }
+    if (r) { r.visible = res.cls !== 'wall'; r.scale.set(m(it.width), m(it.depth), 1); r.position.y = res.cls === 'ceiling' ? .006 - drop : .004 }
     if (gd) {
       if (res.cls === 'wall') { gd.visible = res.base > 0; gd.position.set(0, -m(res.base), -m(it.depth) / 2); gd.scale.y = m(res.base) }
-      else if (res.cls === 'ceiling') { gd.visible = true; gd.position.set(0, 0, 0); gd.scale.y = m(pj.room.ceiling - it.height) }
+      else if (res.cls === 'ceiling') { gd.visible = true; gd.position.set(0, -drop, 0); gd.scale.y = m(local - it.height) }
       else gd.visible = false
     }
     const key = `${res.valid}|${res.reason}`

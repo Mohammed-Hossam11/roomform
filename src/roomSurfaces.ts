@@ -1,5 +1,10 @@
-import type { Project } from './model'
+import type { Project, WallName } from './model'
 import { frames, outerBoundary, shellOutline } from './roomBoundary'
+import type { Point } from './draft/model'
+import { openingThickness } from './geometry'
+import { holesOn, isApartment, wallOutline } from './apartment/walls'
+import { slabAt, wallsOf } from './apartment/rooms'
+import type { PlanWall, WallHole } from './apartment/types'
 
 export type Hole = { start: number; width: number; bottom: number; top: number }
 /** Partition the wall along both opening jambs and opening height intervals. */
@@ -32,4 +37,42 @@ export function polygonWalls(project: Project, openings = true) {
       ...p, outline:shellOutline(b,i,p.start,p.end,fs,outer),
     })) }
   })
+}
+
+/* ================================ apartments ================================ */
+/** One piece of a shared wall graph with its solid parts (cm). `thresholds` fill the floor under doorways. */
+export type ApartmentWall = { wall: PlanWall; holes: WallHole[]; parts: { outline: Point[]; bottom: number; top: number }[]; thresholds: Point[][] }
+/** Every wall of an apartment exactly once, with its openings cut once and its corners joined. */
+export function apartmentWalls(project: Project): ApartmentWall[] {
+  const all = wallsOf(project)
+  return all.map(wall => {
+    const holes = holesOn(wall, project)
+    const length = Math.hypot(wall.b.x - wall.a.x, wall.b.y - wall.a.y)
+    return {
+      wall, holes,
+      parts: wallPieces(length, wall.height, holes).map(p => ({ outline: wallOutline(wall, all, p.start, p.end), bottom: p.bottom, top: p.top })),
+      thresholds: holes.filter(h => h.bottom <= 0).map(h => wallOutline(wall, all, h.start, h.start + h.width)),
+    }
+  })
+}
+/** The room whose finish a wall face shows: (nx, ny) is the face's outward plan normal. Ends, jambs and tops
+ *  belong to the host room, and so does the outside face of an external wall. */
+export function faceSpace(wall: PlanWall, nx: number, ny: number): string {
+  const facing = nx * wall.n.x + ny * wall.n.y
+  return facing > .7 && wall.refs[1] ? wall.refs[1].space : wall.refs[0].space
+}
+/** Cutaway: walls between two rooms are always lowered; outside walls only when they stand between
+ *  the camera (plan direction `toward`) and the rooms. */
+export function isCutWall(wall: PlanWall, toward: { x: number; y: number }, threshold = .12): boolean {
+  return wall.spaces.length > 1 || wall.n.x * toward.x + wall.n.y * toward.y > threshold
+}
+/** Depth of the wall around an opening: thickness `T` and the offset `mid` of its centre from the drawn
+ *  line, positive into the host room. Single rooms keep the offset they always had (`offset` = half a wall out). */
+export function openingSlab(project: Project, opening: { wall: WallName; edge?: string; start: number; width: number }, offset: boolean): { T: number; mid: number } {
+  if (isApartment(project) && opening.edge) {
+    const slab = slabAt(project, opening.edge, opening.start, opening.start + opening.width)
+    if (slab) return { T: slab.hi - slab.lo, mid: (slab.lo + slab.hi) / 2 }
+  }
+  const T = openingThickness(project, opening)
+  return { T, mid: offset ? -T / 2 : 0 }
 }
